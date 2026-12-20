@@ -1,13 +1,19 @@
 // Runs the real migration + seed inside PGlite (Postgres compiled to WebAssembly),
 // with a tiny stand-in for Supabase's auth schema and roles. This checks RLS and the
 // booking/wallet database functions without needing a Supabase project.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { beforeAll, describe, expect, it } from "vitest";
 
 const root = join(__dirname, "..");
-const migration = readFileSync(join(root, "supabase/migrations/0001_init.sql"), "utf8");
+const migrationsDir = join(root, "supabase/migrations");
+// Every migration, in order (0001_init.sql, 0002_counter.sql, ...).
+const migration = readdirSync(migrationsDir)
+  .filter((f) => f.endsWith(".sql"))
+  .sort()
+  .map((f) => readFileSync(join(migrationsDir, f), "utf8"))
+  .join("\n");
 const seed = readFileSync(join(root, "supabase/seed.sql"), "utf8");
 
 // Minimal copy of what Supabase provides: roles, auth.users and auth.uid().
@@ -287,5 +293,107 @@ describe("money (server only)", () => {
     expect(w.b).toBe(100000 - 4000 + 20000);
     const tx = await db.query<{ status: string }>("select status from wallet_transactions where kind = 'topup' order by amount_paise");
     expect(tx.rows.map((r) => r.status)).toEqual(["paid", "failed"]);
+  });
+});
+
+describe("counter sync (record_meal_passes, 0002_counter.sql)", () => {
+  const COUNTER_A = "counter-aaaa";
+  const COUNTER_B = "counter-bbbb";
+
+  async function studentId(phone: string): Promise<string> {
+    await asAdmin();
+    return (await one<{ id: string }>("select id from students where phone = $1", [phone])).id;
+  }
+  async function record(entries: unknown[], counter = COUNTER_A) {
+    await asUser(MANAGER_USER);
+    const r = await one<{ r: { meal_id: string; student_id: string; result: string }[] }>(
+      "select record_meal_passes($1::jsonb, $2) as r",
+      [JSON.stringify(entries), counter],
+    );
+    return r.r.map((x) => x.result);
+  }
+
+  it("records a pass and marks the booking eaten", async () => {
+    const lunch = await mealId("lunch");
+    const kabir = await studentId("919999000003");
+    expect(await record([{ meal_id: lunch, student_id: kabir, used_at: new Date().toISOString() }])).toEqual(["recorded"]);
+    await asAdmin();
+    const b = await one<{ status: string }>("select status from bookings where meal_id = $1 and student_id = $2", [lunch, kabir]);
+    expect(b.status).toBe("consumed");
+  });
+
+  it("the same pass sent again by the same counter gets the same answer", async () => {
+    const lunch = await mealId("lunch");
+    const kabir = await studentId("919999000003");
+    expect(await record([{ meal_id: lunch, student_id: kabir, used_at: new Date().toISOString() }])).toEqual(["recorded"]);
+    await asAdmin();
+    expect((await one<{ n: number }>("select count(*)::int as n from meal_passes where meal_id = $1", [lunch])).n).toBe(1);
+  });
+
+  it("the same pass from a second counter is a duplicate", async () => {
+    const lunch = await mealId("lunch");
+    const kabir = await studentId("919999000003");
+    expect(await record([{ meal_id: lunch, student_id: kabir, used_at: new Date().toISOString() }], COUNTER_B)).toEqual([
+      "duplicate",
+    ]);
+  });
+
+  it("a student who had skipped is flagged and their skip is kept", async () => {
+    const lunch = await mealId("lunch", 1); // Asha skipped this in the Loom test
+    const asha = await studentId("919999000001");
+    expect(await record([{ meal_id: lunch, student_id: asha, used_at: new Date().toISOString() }])).toEqual(["skipped_meal"]);
+    expect(await record([{ meal_id: lunch, student_id: asha, used_at: new Date().toISOString() }])).toEqual(["skipped_meal"]);
+    await asAdmin();
+    const b = await one<{ status: string }>("select status from bookings where meal_id = $1 and student_id = $2", [lunch, asha]);
+    expect(b.status).toBe("skipped");
+  });
+
+  it("rejects another hostel's meal, unknown students and broken data, but keeps the good ones", async () => {
+    const lunch = await mealId("lunch");
+    const other = await mealId("dinner", 0, OTHER_HOSTEL);
+    const ravi = await studentId("919999000002");
+    const results = await record([
+      { meal_id: other, student_id: ravi, used_at: new Date().toISOString() },
+      { meal_id: lunch, student_id: "99999999-0000-4000-8000-000000000000", used_at: new Date().toISOString() },
+      { meal_id: "not-a-uuid", student_id: ravi },
+      { meal_id: lunch, student_id: ravi, used_at: "garbage-time" },
+      { meal_id: lunch, student_id: ravi, used_at: new Date().toISOString() },
+    ]);
+    expect(results).toEqual(["rejected", "rejected", "rejected", "rejected", "recorded"]);
+  });
+
+  it("a time in the future is saved as now", async () => {
+    const snacks = await mealId("snacks");
+    const ravi = await studentId("919999000002");
+    await record([{ meal_id: snacks, student_id: ravi, used_at: "2099-01-01T00:00:00Z" }]);
+    await asAdmin();
+    const p = await one<{ future: boolean }>("select used_at > now() as future from meal_passes where meal_id = $1", [snacks]);
+    expect(p.future).toBe(false);
+  });
+
+  it("students and signed-out visitors cannot record passes or read counts", async () => {
+    const lunch = await mealId("lunch");
+    const asha = await studentId("919999000001");
+    await asUser(ASHA_USER);
+    await expect(
+      db.query("select record_meal_passes($1::jsonb, 'counter-x1')", [JSON.stringify([{ meal_id: lunch, student_id: asha }])]),
+    ).resolves.toMatchObject({ rows: [{ record_meal_passes: [{ result: "rejected" }] }] });
+    await expect(db.query("select meal_served_count($1)", [lunch])).rejects.toThrow(/not allowed/);
+    await expect(db.query("select * from meal_passes")).resolves.toMatchObject({ rows: [] });
+    await asUser(null, "anon");
+    await expect(db.query("select record_meal_passes('[]'::jsonb, 'counter-x1')")).rejects.toThrow(/permission denied/);
+  });
+
+  it("refuses oversized batches and bad counter ids", async () => {
+    await asUser(MANAGER_USER);
+    const many = JSON.stringify(Array.from({ length: 201 }, () => ({})));
+    await expect(db.query("select record_meal_passes($1::jsonb, 'counter-x1')", [many])).rejects.toThrow(/200/);
+    await expect(db.query("select record_meal_passes('[]'::jsonb, 'x')")).rejects.toThrow(/counter id/);
+  });
+
+  it("the manager sees how many plates were served", async () => {
+    const lunch = await mealId("lunch");
+    await asUser(MANAGER_USER);
+    expect((await one<{ n: number }>("select meal_served_count($1) as n", [lunch])).n).toBe(2); // Kabir + Ravi
   });
 });

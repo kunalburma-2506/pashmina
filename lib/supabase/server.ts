@@ -29,15 +29,25 @@ export interface StudentRow {
 export async function studentFromRequest(
   req: Request,
 ): Promise<{ client: SupabaseClient; student: StudentRow } | null> {
-  const token = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
-  if (!token) return null;
-  const client = createClient(env("NEXT_PUBLIC_SUPABASE_URL"), env("NEXT_PUBLIC_SUPABASE_ANON_KEY"), {
-    ...noSession,
-    global: { headers: { Authorization: `Bearer ${token}` } },
-  });
+  const client = userClientFromRequest(req);
+  if (!client) return null;
   const { data, error } = await client.from("students").select("id, hostel_id, name, active").maybeSingle();
   if (error || !data) return null;
   return { client, student: data as StudentRow };
+}
+
+/**
+ * A database client that acts as whoever sent the request (student or mess
+ * manager), using the login token in the Authorization header. RLS and the
+ * database functions decide what they may do. Returns null with no token.
+ */
+export function userClientFromRequest(req: Request): SupabaseClient | null {
+  const token = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+  if (!token) return null;
+  return createClient(env("NEXT_PUBLIC_SUPABASE_URL"), env("NEXT_PUBLIC_SUPABASE_ANON_KEY"), {
+    ...noSession,
+    global: { headers: { Authorization: `Bearer ${token}` } },
+  });
 }
 
 /** Same JSON shape for every error, in plain words. */

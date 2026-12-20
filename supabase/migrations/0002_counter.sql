@@ -1,0 +1,131 @@
+-- Pashmina: counter screen sync (Meal Pass, Phase 2).
+-- Run after 0001_init.sql.
+--
+-- The counter device checks passes OFFLINE and remembers them. When it is online it
+-- sends them here. The counter is logged in as the hostel's mess manager.
+--
+-- What happens to each pass sent:
+--   recorded      saved; the student's booking becomes "consumed"
+--   skipped_meal  saved, but the student had skipped this meal (they were not
+--                 charged). The booking stays "skipped" so the manager can decide.
+--   duplicate     another counter had already accepted this pass (shared screenshot?)
+--   rejected      not this manager's hostel, unknown student, or broken data
+-- Sending the same pass again from the same counter gives the same answer (safe retry).
+
+create index if not exists meal_passes_meal_idx on public.meal_passes (meal_id);
+
+create function public.record_meal_passes(p_entries jsonb, p_counter_id text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_entry jsonb;
+  v_out jsonb := '[]'::jsonb;
+  v_meal_id uuid;
+  v_student_id uuid;
+  v_used_at timestamptz;
+  v_ok boolean;
+  v_hostel uuid;
+  v_inserted integer;
+  v_existing public.meal_passes;
+  v_status public.booking_status;
+  v_result text;
+begin
+  if auth.uid() is null then
+    raise exception 'not allowed' using errcode = '42501';
+  end if;
+  if p_entries is null or jsonb_typeof(p_entries) <> 'array' or jsonb_array_length(p_entries) > 200 then
+    raise exception 'send between 0 and 200 passes at a time' using errcode = '22023';
+  end if;
+  if p_counter_id is null or length(p_counter_id) < 4 or length(p_counter_id) > 100 then
+    raise exception 'bad counter id' using errcode = '22023';
+  end if;
+
+  for v_entry in select value from jsonb_array_elements(p_entries) loop
+    v_ok := true;
+    v_result := null;
+    begin
+      v_meal_id := (v_entry ->> 'meal_id')::uuid;
+      v_student_id := (v_entry ->> 'student_id')::uuid;
+      v_used_at := coalesce((v_entry ->> 'used_at')::timestamptz, now());
+    exception when others then
+      v_ok := false;
+    end;
+
+    if v_ok then
+      -- The meal must belong to a hostel this person manages...
+      select m.hostel_id into v_hostel
+        from public.meals m join public.hostels h on h.id = m.hostel_id
+        where m.id = v_meal_id and h.mess_manager_id = auth.uid();
+      -- ...and the student must live in that hostel.
+      if v_hostel is null
+         or not exists (select 1 from public.students s where s.id = v_student_id and s.hostel_id = v_hostel) then
+        v_ok := false;
+      end if;
+    end if;
+
+    if not v_ok then
+      v_result := 'rejected';
+    else
+      -- A counter clock can be wrong; never accept a time in the future.
+      if v_used_at > now() then
+        v_used_at := now();
+      end if;
+
+      insert into public.meal_passes (meal_id, student_id, used_at, counter_id)
+        values (v_meal_id, v_student_id, v_used_at, p_counter_id)
+        on conflict (meal_id, student_id) do nothing;
+      get diagnostics v_inserted = row_count;
+
+      if v_inserted = 0 then
+        select * into v_existing from public.meal_passes
+          where meal_id = v_meal_id and student_id = v_student_id;
+        if v_existing.counter_id is distinct from p_counter_id then
+          v_result := 'duplicate';
+        end if;
+      end if;
+
+      if v_result is null then
+        select status into v_status from public.bookings
+          where student_id = v_student_id and meal_id = v_meal_id;
+        if v_status = 'skipped' then
+          v_result := 'skipped_meal';
+        else
+          insert into public.bookings (student_id, meal_id, status)
+            values (v_student_id, v_meal_id, 'consumed')
+            on conflict (student_id, meal_id)
+            do update set status = 'consumed', updated_at = now()
+            where public.bookings.status <> 'skipped';
+          v_result := 'recorded';
+        end if;
+      end if;
+    end if;
+
+    v_out := v_out || jsonb_build_array(jsonb_build_object(
+      'meal_id', v_entry ->> 'meal_id',
+      'student_id', v_entry ->> 'student_id',
+      'result', v_result
+    ));
+  end loop;
+  return v_out;
+end;
+$$;
+
+-- Plates served so far for a meal (all counters). Mess manager of that hostel only.
+create function public.meal_served_count(p_meal_id uuid) returns integer
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_ok boolean;
+begin
+  select true into v_ok
+    from public.meals m join public.hostels h on h.id = m.hostel_id
+    where m.id = p_meal_id and h.mess_manager_id = auth.uid();
+  if v_ok is null then
+    raise exception 'not allowed' using errcode = '42501';
+  end if;
+  return (select count(*)::int from public.meal_passes where meal_id = p_meal_id);
+end;
+$$;
+
+revoke execute on function public.record_meal_passes(jsonb, text) from public, anon;
+revoke execute on function public.meal_served_count(uuid) from public, anon;
+grant execute on function public.record_meal_passes(jsonb, text) to authenticated;
+grant execute on function public.meal_served_count(uuid) to authenticated;
