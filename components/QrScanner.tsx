@@ -5,6 +5,8 @@ import jsQR from "jsqr";
 /**
  * Live camera QR reader. Uses jsQR on video frames, so it works on Android and
  * iPhone browsers alike (no BarcodeDetector needed). Needs https or localhost.
+ * If the phone sleeps or another app takes the camera, it restarts the camera
+ * when the page is visible again; a "Restart camera" button is there as a backup.
  */
 export default function QrScanner({ onCode, paused }: { onCode: (text: string) => void; paused: boolean }) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -12,6 +14,7 @@ export default function QrScanner({ onCode, paused }: { onCode: (text: string) =
   const pausedRef = useRef(paused);
   const onCodeRef = useRef(onCode);
   const [problem, setProblem] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   pausedRef.current = paused;
   onCodeRef.current = onCode;
@@ -21,35 +24,61 @@ export default function QrScanner({ onCode, paused }: { onCode: (text: string) =
     let frame = 0;
     let lastScan = 0;
     let stopped = false;
+    let starting = false;
+
+    const isLive = () => !!stream && stream.getVideoTracks().some((t) => t.readyState === "live");
 
     async function start() {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        setProblem("This browser can't use the camera here. Open the counter over https, or type/paste the pass below.");
-        return;
-      }
+      if (starting || stopped) return;
+      starting = true;
+      stream?.getTracks().forEach((t) => t.stop()); // stop() does not fire "ended"
+      stream = null;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
-          audio: false,
-        });
-      } catch (e) {
-        const name = e instanceof DOMException ? e.name : "";
-        setProblem(
-          name === "NotAllowedError"
-            ? "Camera permission was refused. Allow the camera for this site in the browser settings, then reload."
-            : "Couldn't start the camera. Check no other app is using it, then reload.",
+        if (!navigator.mediaDevices?.getUserMedia) {
+          setProblem("This browser can't use the camera here. Open the counter over https, or use the pass text box below.");
+          return;
+        }
+        let next: MediaStream;
+        try {
+          next = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: false,
+          });
+        } catch (e) {
+          const name = e instanceof DOMException ? e.name : "";
+          setProblem(
+            name === "NotAllowedError"
+              ? "Camera permission was refused. Allow the camera for this site in the browser settings, then tap Restart camera."
+              : "Couldn't start the camera. Check no other app is using it, then tap Restart camera.",
+          );
+          return;
+        }
+        if (stopped) {
+          next.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        stream = next;
+        // If the camera is taken away (call, other app), try again once we're visible.
+        next.getVideoTracks().forEach((t) =>
+          t.addEventListener("ended", () => {
+            if (!stopped && document.visibilityState === "visible") setTimeout(start, 500);
+          }),
         );
-        return;
+        const video = videoRef.current;
+        if (video) {
+          video.srcObject = next;
+          await video.play().catch(() => {});
+        }
+        setProblem(null);
+      } finally {
+        starting = false;
       }
-      if (stopped) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      const video = videoRef.current;
-      if (!video) return;
-      video.srcObject = stream;
-      await video.play().catch(() => {});
-      frame = requestAnimationFrame(tick);
+    }
+
+    function onVisible() {
+      if (document.visibilityState !== "visible" || stopped) return;
+      if (!isLive()) start();
+      else videoRef.current?.play().catch(() => {});
     }
 
     function tick(now: number) {
@@ -73,23 +102,29 @@ export default function QrScanner({ onCode, paused }: { onCode: (text: string) =
       if (code?.data) onCodeRef.current(code.data);
     }
 
+    document.addEventListener("visibilitychange", onVisible);
+    frame = requestAnimationFrame(tick);
     start();
     return () => {
       stopped = true;
       cancelAnimationFrame(frame);
+      document.removeEventListener("visibilitychange", onVisible);
       stream?.getTracks().forEach((t) => t.stop());
     };
-  }, []);
+  }, [attempt]);
 
   return (
     <div className="scanner">
+      <video ref={videoRef} playsInline muted hidden={!!problem} aria-label="Camera view for scanning Meal Passes" />
       {problem ? (
-        <p className="scanner-problem">{problem}</p>
+        <div className="scanner-problem">
+          <p>{problem}</p>
+          <button type="button" className="saffron" onClick={() => setAttempt((a) => a + 1)}>
+            Restart camera
+          </button>
+        </div>
       ) : (
-        <>
-          <video ref={videoRef} playsInline muted aria-label="Camera view for scanning Meal Passes" />
-          <div className="scanner-frame" aria-hidden />
-        </>
+        <div className="scanner-frame" aria-hidden />
       )}
       <canvas ref={canvasRef} hidden />
     </div>

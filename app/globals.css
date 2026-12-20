@@ -200,3 +200,4 @@ label { display: block; font-weight: 600; margin: 12px 0 6px; }
 /* The general .ok/.bad text colours would vanish on these panels. */
 .verdict.ok, .verdict.bad { color: var(--wool); }
 body:has(.counter) { background: var(--walnut); }
+.scanner-problem button { margin-top: 8px; }

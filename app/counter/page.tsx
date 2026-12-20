@@ -8,6 +8,7 @@ import { istDate, istTime } from "@/components/useStudent";
 import {
   applySyncResults,
   flagged,
+  mergeStates,
   parseState,
   prune,
   recordUse,
@@ -24,12 +25,14 @@ import { browserSupabase } from "@/lib/supabase/browser";
 // - Passes are checked on this device with the public key (no server needed).
 // - Each accepted pass is remembered, so the same pass is refused a second time.
 // - When online, accepted passes are sent to the server every few seconds.
-// The counter is logged in as the hostel's mess manager.
+// The counter is logged in as the hostel's mess manager. If that login expires
+// while offline, the counter keeps checking passes and sends them after a new login.
 
 const STATE_KEY = "pashmina-counter-state:v1";
 const CONFIG_KEY = "pashmina-counter-config:v1";
-const SAME_CODE_IGNORE_MS = 5000; // the same QR held in front of the camera is read only once
+const SAME_CODE_IGNORE_MS = 5000; // a QR kept in front of the camera is read only once
 const SYNC_EVERY_MS = 15_000;
+const CONFIG_REFRESH_MS = 30 * 60_000;
 
 interface CounterConfig {
   hostelId: string;
@@ -41,10 +44,25 @@ interface CounterConfig {
 
 type Verdict = PassVerdict & { shownAt: number };
 
+function newCounterId(): string {
+  const random = globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  return `counter-${random}`;
+}
+
 function loadConfig(): CounterConfig | null {
   try {
     const c = JSON.parse(localStorage.getItem(CONFIG_KEY) ?? "null") as CounterConfig | null;
     return c && c.hostelId && c.publicKeyPem && Array.isArray(c.meals) ? c : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What another tab of this counter has saved (null if nothing valid). */
+function readDisk(): CounterState | null {
+  try {
+    const s = parseState(localStorage.getItem(STATE_KEY), () => "");
+    return s.counterId ? s : null;
   } catch {
     return null;
   }
@@ -62,26 +80,55 @@ function currentMeal(config: CounterConfig | null, now = Date.now()): string | n
   return (passed.at(-1) ?? meals[0])?.id ?? null;
 }
 
-function beep(ok: boolean) {
+// One shared sound player. Phones only allow sound after a tap, so it is switched
+// on by the first touch or key press on the page.
+let audio: AudioContext | null = null;
+function unlockAudio() {
   try {
-    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new Ctx();
-    const tones = ok ? [880] : [220, 180];
-    tones.forEach((hz, i) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.frequency.value = hz;
-      gain.gain.value = 0.15;
-      osc.connect(gain).connect(ctx.destination);
-      const t = ctx.currentTime + i * 0.2;
-      osc.start(t);
-      osc.stop(t + (ok ? 0.12 : 0.18));
-    });
-    setTimeout(() => ctx.close().catch(() => {}), 800);
+    if (!audio) {
+      const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (Ctx) audio = new Ctx();
+    }
+    audio?.resume().catch(() => {});
   } catch {
     // sound is a nice-to-have
   }
-  navigator.vibrate?.(ok ? 80 : [120, 80, 120]);
+}
+function beep(ok: boolean) {
+  try {
+    if (audio) {
+      if (audio.state === "suspended") audio.resume().catch(() => {});
+      (ok ? [880] : [220, 180]).forEach((hz, i) => {
+        const osc = audio!.createOscillator();
+        const gain = audio!.createGain();
+        osc.frequency.value = hz;
+        gain.gain.value = 0.15;
+        osc.connect(gain).connect(audio!.destination);
+        const t = audio!.currentTime + i * 0.2;
+        osc.start(t);
+        osc.stop(t + (ok ? 0.12 : 0.18));
+      });
+    }
+    navigator.vibrate?.(ok ? 80 : [120, 80, 120]);
+  } catch {
+    // ignore
+  }
+}
+
+/** Ask the offline helper (service worker) to keep this page's code files. */
+function keepPageOffline(onReady: () => void) {
+  if (!("serviceWorker" in navigator)) return;
+  navigator.serviceWorker.ready
+    .then((reg) => {
+      const urls = performance
+        .getEntriesByType("resource")
+        .map((e) => e.name)
+        .filter((u) => u.startsWith(`${location.origin}/_next/static/`));
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => onReady();
+      reg.active?.postMessage({ type: "cache-urls", urls: [...urls, location.href] }, [channel.port2]);
+    })
+    .catch(() => {});
 }
 
 export default function CounterPage() {
@@ -96,119 +143,173 @@ export default function CounterPage() {
   const [online, setOnline] = useState(true);
   const [lastSync, setLastSync] = useState<string | null>(null);
   const [syncProblem, setSyncProblem] = useState<string | null>(null);
+  const [needsLogin, setNeedsLogin] = useState(false);
+  const [storageProblem, setStorageProblem] = useState(false);
+  const [insecure, setInsecure] = useState(false);
+  const [offlineReady, setOfflineReady] = useState(false);
   const [serverServed, setServerServed] = useState<number | null>(null);
   const [setupProblem, setSetupProblem] = useState<string | null>(null);
   const [manual, setManual] = useState("");
+  const [, setTick] = useState(0);
   const busyRef = useRef(false);
   const lastCodeRef = useRef<{ text: string; at: number } | null>(null);
   const syncingRef = useRef(false);
 
-  /** Save state everywhere at once: memory (for checks), disk (for reloads), screen. */
-  const commit = useCallback((next: CounterState) => {
-    stateRef.current = next;
+  /** Write to localStorage; warns on screen if the phone's storage is full. */
+  const persist = useCallback((s: CounterState) => {
     try {
-      localStorage.setItem(STATE_KEY, JSON.stringify(next));
+      localStorage.setItem(STATE_KEY, JSON.stringify(s));
+      setStorageProblem(false);
     } catch {
-      // storage full: the in-memory copy still protects this session
+      setStorageProblem(true);
     }
-    setState(next);
   }, []);
 
-  // 1. Load what this counter remembers, then log-in check and fresh setup when online.
-  useEffect(() => {
-    const saved = parseState(localStorage.getItem(STATE_KEY), () => `counter-${crypto.randomUUID()}`);
-    commit(prune(saved, istDate(-1)));
-    setOnline(navigator.onLine);
+  /** Save a change, merged with anything another tab of this counter saved. */
+  const commit = useCallback(
+    (next: CounterState) => {
+      const merged = mergeStates(next, readDisk());
+      stateRef.current = merged;
+      persist(merged);
+      setState(merged);
+    },
+    [persist],
+  );
 
-    const cached = loadConfig();
-    if (cached) {
-      setConfig(cached);
-      setRawKey(rawKeyFromPem(cached.publicKeyPem));
-      setMealId(currentMeal(cached));
+  /** Pull in passes another tab accepted (before checking a pass, and on "storage"). */
+  const pullFromOtherTabs = useCallback(() => {
+    if (!stateRef.current) return;
+    const merged = mergeStates(stateRef.current, readDisk());
+    if (merged !== stateRef.current) {
+      stateRef.current = merged;
+      setState(merged);
     }
+  }, []);
 
-    let client: SupabaseClient;
+  const applyConfig = useCallback((c: CounterConfig) => {
+    setConfig(c);
+    setRawKey(rawKeyFromPem(c.publicKeyPem));
+    setMealId((m) => (m && todaysMeals(c).some((x) => x.id === m) ? m : currentMeal(c)));
+  }, []);
+
+  // 1. Start from what this counter remembers. Works with no internet at all.
+  useEffect(() => {
+    setInsecure(!window.isSecureContext || !globalThis.crypto?.subtle);
+    const start = prune(mergeStates(parseState(localStorage.getItem(STATE_KEY), newCounterId), null), istDate(-1));
+    stateRef.current = start;
+    persist(start);
+    setState(start);
+    setOnline(navigator.onLine);
+    const cached = loadConfig();
+    if (cached) applyConfig(cached);
     try {
-      client = browserSupabase();
+      setSupabase(browserSupabase());
     } catch (e) {
-      setSetupProblem(e instanceof Error ? e.message : "Supabase is not set up.");
+      if (!cached) setSetupProblem(e instanceof Error ? e.message : "Supabase is not set up.");
+    }
+  }, [persist, applyConfig]);
+
+  // 2. When online: check the login and refresh the meal list (now, on reconnect, every 30 min).
+  const refreshOnline = useCallback(async () => {
+    if (!supabase || !navigator.onLine) return;
+    const { data } = await supabase.auth.getSession();
+    if (!data.session) {
+      if (!loadConfig()) router.replace("/login");
+      else setNeedsLogin(true);
       return;
     }
-    client.auth.getSession().then(async ({ data }) => {
-      if (!data.session) {
-        router.replace("/login");
-        return;
-      }
-      setSupabase(client);
-      if (!navigator.onLine) return;
-      try {
-        const fresh = await fetchConfig(client);
-        localStorage.setItem(CONFIG_KEY, JSON.stringify(fresh));
-        setConfig(fresh);
-        setRawKey(rawKeyFromPem(fresh.publicKeyPem));
-        setMealId((m) => (m && todaysMeals(fresh).some((x) => x.id === m) ? m : currentMeal(fresh)));
-        setSetupProblem(null);
-      } catch (e) {
-        if (!cached) setSetupProblem(e instanceof Error ? e.message : "Couldn't set up the counter.");
-      }
-    });
-  }, [commit, router]);
+    setNeedsLogin(false);
+    try {
+      const fresh = await fetchConfig(supabase);
+      localStorage.setItem(CONFIG_KEY, JSON.stringify(fresh));
+      applyConfig(fresh);
+      setSetupProblem(null);
+    } catch (e) {
+      if (!loadConfig()) setSetupProblem(e instanceof Error ? e.message : "Couldn't set up the counter.");
+    }
+  }, [supabase, router, applyConfig]);
 
-  // 2. Keep the screen awake while the counter is open (where the browser allows it).
   useEffect(() => {
+    refreshOnline();
+    const id = setInterval(refreshOnline, CONFIG_REFRESH_MS);
+    return () => clearInterval(id);
+  }, [refreshOnline]);
+
+  // 3. Small things that keep a long-running counter healthy.
+  useEffect(() => {
+    // Re-draw every minute, so after midnight the counter moves to the new day's meals.
+    const tick = setInterval(() => setTick((t) => t + 1), 60_000);
+    // Other tabs of this counter.
+    const onStorage = (e: StorageEvent) => e.key === STATE_KEY && pullFromOtherTabs();
+    window.addEventListener("storage", onStorage);
+    // Sound needs one tap first.
+    window.addEventListener("pointerdown", unlockAudio);
+    window.addEventListener("keydown", unlockAudio);
+    // Keep the screen awake where the browser allows it.
     let lock: { release: () => Promise<void> } | null = null;
     const nav = navigator as Navigator & { wakeLock?: { request: (t: "screen") => Promise<{ release: () => Promise<void> }> } };
     const grab = () => nav.wakeLock?.request("screen").then((l) => (lock = l)).catch(() => {});
     grab();
     const onVisible = () => document.visibilityState === "visible" && grab();
     document.addEventListener("visibilitychange", onVisible);
+    // Keep this page's code on the phone, so it opens with no internet next time.
+    keepPageOffline(() => setOfflineReady(true));
     return () => {
+      clearInterval(tick);
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("pointerdown", unlockAudio);
+      window.removeEventListener("keydown", unlockAudio);
       document.removeEventListener("visibilitychange", onVisible);
       lock?.release().catch(() => {});
     };
-  }, []);
+  }, [pullFromOtherTabs]);
 
-  // 3. Send accepted passes to the server.
+  // 4. Send accepted passes to the server.
   const sync = useCallback(async () => {
-    if (!supabase || syncingRef.current || !navigator.onLine) return;
-    const current = stateRef.current;
-    if (!current) return;
-    const batch = unsynced(current);
+    if (!supabase || syncingRef.current || !navigator.onLine || !stateRef.current) return;
+    pullFromOtherTabs();
+    const batch = unsynced(stateRef.current);
     if (batch.length === 0) return;
     syncingRef.current = true;
     try {
       const { data } = await supabase.auth.getSession();
       if (!data.session) {
-        setSyncProblem("Logged out. Log in again as the mess manager to send passes.");
+        setNeedsLogin(true);
         return;
       }
       const res = await fetch("/api/counter/sync", {
         method: "POST",
         headers: { Authorization: `Bearer ${data.session.access_token}`, "Content-Type": "application/json" },
         body: JSON.stringify({
-          counterId: current.counterId,
+          counterId: stateRef.current.counterId,
           passes: batch.map((e) => ({ mealId: e.mealId, studentId: e.studentId, token: e.token, usedAt: e.usedAt })),
         }),
       });
       const body = (await res.json().catch(() => ({}))) as { results?: SyncResult[]; message?: string };
+      if (res.status === 401) {
+        setNeedsLogin(true);
+        return;
+      }
       if (!res.ok) {
         setSyncProblem(body.message ?? "Couldn't send passes. They are kept here and will be sent again.");
         return;
       }
       // Re-read the latest state: more passes may have been scanned while we waited.
-      commit(applySyncResults(stateRef.current ?? current, body.results ?? []));
+      commit(applySyncResults(stateRef.current, body.results ?? []));
       setLastSync(new Date().toISOString());
       setSyncProblem(null);
+      setNeedsLogin(false);
     } catch {
       setSyncProblem(null); // just offline; we'll try again
     } finally {
       syncingRef.current = false;
     }
-  }, [supabase, commit]);
+  }, [supabase, commit, pullFromOtherTabs]);
 
   useEffect(() => {
     const goOnline = () => {
       setOnline(true);
+      refreshOnline();
       sync();
     };
     const goOffline = () => setOnline(false);
@@ -221,21 +322,7 @@ export default function CounterPage() {
       window.removeEventListener("offline", goOffline);
       clearInterval(id);
     };
-  }, [sync]);
-
-  // 4. Plates served by ALL counters (server count), when online.
-  useEffect(() => {
-    if (!supabase || !mealId) return;
-    const load = () =>
-      navigator.onLine &&
-      supabase.rpc("meal_served_count", { p_meal_id: mealId }).then(({ data }) => {
-        if (typeof data === "number") setServerServed(data);
-      });
-    setServerServed(null);
-    load();
-    const id = setInterval(load, 30_000);
-    return () => clearInterval(id);
-  }, [supabase, mealId, lastSync]);
+  }, [sync, refreshOnline]);
 
   const meals = todaysMeals(config);
   const meal = meals.find((m) => m.id === mealId) ?? null;
@@ -248,19 +335,39 @@ export default function CounterPage() {
     }
   }, [config, meal]);
 
-  // 5. Check one scanned pass.
+  // 5. Plates served by ALL counters (server count), when online.
+  useEffect(() => {
+    if (!supabase || !mealId) return;
+    const load = () => {
+      if (!navigator.onLine) return;
+      supabase.rpc("meal_served_count", { p_meal_id: mealId }).then(({ data }) => {
+        if (typeof data === "number") setServerServed(data);
+      });
+    };
+    setServerServed(null);
+    load();
+    const id = setInterval(load, 30_000);
+    return () => clearInterval(id);
+  }, [supabase, mealId, lastSync]);
+
+  // 6. Check one pass. "camera" reads of the same QR are ignored while it stays in view.
   const handleCode = useCallback(
-    async (text: string) => {
+    async (raw: string, source: "camera" | "typed") => {
+      const text = raw.trim();
       const now = Date.now();
       const last = lastCodeRef.current;
-      if (last && last.text === text && now - last.at < SAME_CODE_IGNORE_MS) return;
+      if (source === "camera" && last && last.text === text && now - last.at < SAME_CODE_IGNORE_MS) {
+        last.at = now; // still in view: keep ignoring it
+        return;
+      }
       if (busyRef.current || !rawKey || !meal || !stateRef.current) return;
       busyRef.current = true;
       lastCodeRef.current = { text, at: now };
       try {
+        pullFromOtherTabs();
         const v = await checkPassAtCounter(text, rawKey, meal, usedAtLookup(stateRef.current));
-        if (v.ok && stateRef.current) {
-          commit(recordUse(stateRef.current, v.payload, text.trim(), new Date()));
+        if (v.ok) {
+          commit(recordUse(stateRef.current, v.payload, text, new Date()));
           setTimeout(sync, 1500);
         }
         setVerdict({ ...v, shownAt: Date.now() });
@@ -269,8 +376,32 @@ export default function CounterPage() {
         busyRef.current = false;
       }
     },
-    [rawKey, meal, commit, sync],
+    [rawKey, meal, commit, sync, pullFromOtherTabs],
   );
+  const handleCodeRef = useRef(handleCode);
+  handleCodeRef.current = handleCode;
+
+  // 7. USB/Bluetooth QR scanners "type" the pass and press Enter. Catch that anywhere
+  //    on the page, so staff don't have to tap the text box first.
+  useEffect(() => {
+    let buffer = "";
+    let lastKey = 0;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
+      const now = performance.now();
+      if (now - lastKey > 300) buffer = "";
+      lastKey = now;
+      if (e.key === "Enter") {
+        if (buffer.length >= 20) handleCodeRef.current(buffer, "typed");
+        buffer = "";
+      } else if (e.key.length === 1) {
+        buffer += e.key;
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
 
   // The big result stays up a moment, then the counter is ready for the next student.
   useEffect(() => {
@@ -278,6 +409,20 @@ export default function CounterPage() {
     const id = setTimeout(() => setVerdict(null), verdict.ok ? 2200 : 4000);
     return () => clearTimeout(id);
   }, [verdict]);
+
+  if (insecure) {
+    return (
+      <main className="counter">
+        <div className="counter-panel">
+          <h1>Counter</h1>
+          <p>
+            The counter must be opened over a secure (https) address. Without it, the phone can&apos;t check pass signatures or use the
+            camera.
+          </p>
+        </div>
+      </main>
+    );
+  }
 
   if (setupProblem && !config) {
     return (
@@ -318,6 +463,7 @@ export default function CounterPage() {
           <div className="counter-status">
             <span className={`dot ${online ? "on" : "off"}`} aria-hidden /> {online ? "Online" : "Offline: still checking passes"}
             {lastSync && online && ` · sent ${istTime(lastSync)}`}
+            {offlineReady && " · ready for offline"}
           </div>
         </div>
         <label className="counter-meal">
@@ -332,6 +478,17 @@ export default function CounterPage() {
         </label>
       </header>
 
+      {needsLogin && (
+        <p className="counter-warn">
+          Logged out. Passes are still checked here and kept safe. <Link href="/login">Log in as the mess manager</Link> to send them.
+        </p>
+      )}
+      {storageProblem && (
+        <p className="counter-warn">
+          This phone&apos;s storage is full or blocked, so accepted passes are only kept until this page closes. Don&apos;t reload: connect to
+          the internet so they can be sent.
+        </p>
+      )}
       {staleList && (
         <p className="counter-warn">
           The saved meal list (from {config.date}) has no meals for today. Connect to the internet once to load them.
@@ -341,7 +498,7 @@ export default function CounterPage() {
 
       <div className="counter-stage">
         {meal && rawKey ? (
-          <QrScanner onCode={handleCode} paused={!!verdict} />
+          <QrScanner onCode={(t) => handleCode(t, "camera")} paused={!!verdict} />
         ) : (
           <p className="scanner-problem">{rawKey ? "Pick the meal being served." : "The Meal Pass key is missing. Connect once to load it."}</p>
         )}
@@ -376,11 +533,11 @@ export default function CounterPage() {
         className="counter-manual"
         onSubmit={(e) => {
           e.preventDefault();
-          if (manual.trim()) handleCode(manual.trim());
+          if (manual.trim()) handleCode(manual, "typed");
           setManual("");
         }}
       >
-        <label htmlFor="manual">No camera? A USB/Bluetooth scanner or pasted pass text works here:</label>
+        <label htmlFor="manual">No camera? Paste the pass text here (a USB/Bluetooth scanner works anywhere on this page):</label>
         <div className="row">
           <input id="manual" value={manual} onChange={(e) => setManual(e.target.value)} placeholder="Pass text" autoComplete="off" />
           <button type="submit" className="saffron">
@@ -400,7 +557,9 @@ export default function CounterPage() {
                   ? "this pass was already used at another counter."
                   : p.note === "skipped_meal"
                     ? "had skipped this meal (not charged)."
-                    : "the server refused this pass."}
+                    : p.note === "inactive"
+                      ? "account is paused (not charged)."
+                      : "the server refused this pass."}
               </li>
             ))}
           </ul>
@@ -408,13 +567,13 @@ export default function CounterPage() {
       )}
 
       <p className="note counter-foot">
-        Counter {state.counterId.slice(-6)} · <Link href="/manager">Headcount</Link>
+        Counter {state.counterId.slice(-6)} · Tap the screen once to turn on sound · <Link href="/manager">Headcount</Link>
       </p>
     </main>
   );
 }
 
-/** Everything the counter needs to work offline for the rest of the day. */
+/** Everything the counter needs to work offline for the coming week. */
 async function fetchConfig(client: SupabaseClient): Promise<CounterConfig> {
   const { data: user } = await client.auth.getUser();
   const { data: hostels, error } = await client

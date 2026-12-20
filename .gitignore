@@ -12,3 +12,6 @@ next-env.d.ts
 
 # load test tokens for fake users (credentials, never commit)
 load/*.json
+
+# browser test logs
+.playwright-mcp/
