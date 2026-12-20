@@ -27,7 +27,7 @@ it is**. The full plan is in [plan.md](plan.md).
 | `lib/razorpay.ts` | Creates orders, checks Razorpay signatures |
 | `supabase/migrations/0001_init.sql` | Tables, **RLS on every table**, booking and money functions |
 | `supabase/seed.sql` | A fake hostel with 2,000 fake students and a week of meals |
-| `app/` | Screens: `/login`, `/` (Today), `/loom`, `/pass`, `/wallet`, `/manager` |
+| `app/` | Screens: `/login`, `/` (Today), `/loom`, `/pass`, `/wallet`, `/manager`, `/counter` |
 | `app/api/` | Server routes: top-up, Razorpay webhook, re-check, Meal Pass, cron |
 | `tests/` | One test per booking and wallet rule, plus database tests |
 | `load/skip-rush.js` | k6 load test: 2,000 students in 60 seconds |
@@ -68,6 +68,25 @@ npm test
 `update public.hostels ...` line at the end of `seed.sql`. They will land on
 `/manager`, which shows numbers only.
 
+## Counter screen (scanning Meal Passes)
+
+Open **/counter** on the phone or tablet at the mess counter (the manager's Headcount
+screen has a button for it). Log in there once as the mess manager, **while online**.
+
+- It saves the public key and a week of meals, so after that it keeps working with
+  **no internet**: it checks each pass's signature on the device and remembers every
+  pass it accepted, so the same pass is refused the second time.
+- Big green ✓ = serve. Big red ✕ says why: already used (with the time), wrong meal,
+  wrong day, other hostel, or not a real pass.
+- Accepted passes are sent to the server every 15 seconds when online. The server
+  checks every signature again, marks the meal as eaten, and flags two cases for the
+  mess office: a pass already used at **another** counter, and a student who had
+  **skipped** that meal.
+- The camera needs **https** (or localhost). A USB/Bluetooth QR scanner that types
+  into the text box also works.
+- Keep the counter logged in. If its login expires while offline, it still checks
+  passes and sends them once you log in again.
+
 ## Payments (test mode)
 
 - Top-ups open Razorpay's own checkout. Pashmina never sees card or bank details.
@@ -106,8 +125,6 @@ Pass = p95 under 500 ms, under 1% errors, and no student with two rows for one m
   signals, not statistics.
 - Live counts come from one indexed query. Upstash Redis is in the plan, but only if
   the load test shows it's needed.
-- The counter screen that scans Meal Passes offline is Phase 2. The pass signing,
-  checking and "accept once" logic are built and tested.
 - `idempotency_keys` grows with every tap; add a nightly clean-up of keys older than
   a week before the pilot.
 - Personal data (DPDP Act): keep only name, phone and room, ask consent, allow

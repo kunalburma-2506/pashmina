@@ -32,7 +32,7 @@ select
   t.type::public.meal_type,
   ((d::date + t.cutoff_offset) at time zone 'Asia/Kolkata'),
   t.price_paise
-from generate_series(current_date, current_date + 6, interval '1 day') as d
+from generate_series((now() at time zone 'Asia/Kolkata')::date, (now() at time zone 'Asia/Kolkata')::date + 6, interval '1 day') as d  -- India's dates, not the server's (UTC)
 cross join (values
   ('breakfast', interval '-2 hours', 4000),
   ('lunch',     interval '10 hours 30 minutes', 7000),

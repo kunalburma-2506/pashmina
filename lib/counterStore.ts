@@ -11,6 +11,7 @@ export type SyncNote =
   | "recorded" // saved, all fine
   | "duplicate" // another counter had already accepted this pass
   | "skipped_meal" // saved, but the student had skipped this meal
+  | "inactive" // saved, but the student's account is paused
   | "rejected"; // server refused it (bad signature, wrong hostel...)
 
 export interface UsedEntry {
@@ -99,8 +100,37 @@ export function servedCount(state: CounterState, mealId: string): number {
 /** Problems the server reported, for the "check these" list. */
 export function flagged(state: CounterState, mealId: string): UsedEntry[] {
   return Object.values(state.used).filter(
-    (e) => e.mealId === mealId && (e.note === "duplicate" || e.note === "skipped_meal" || e.note === "rejected"),
+    (e) =>
+      e.mealId === mealId &&
+      (e.note === "duplicate" || e.note === "skipped_meal" || e.note === "inactive" || e.note === "rejected"),
   );
+}
+
+/**
+ * Combine two copies of the counter memory (e.g. this tab and another tab of the
+ * same counter, via localStorage). Nothing accepted is ever lost: for the same pass
+ * we keep the earliest time, and it counts as synced if either copy synced it.
+ */
+export function mergeStates(mine: CounterState, other: CounterState | null): CounterState {
+  if (!other) return mine;
+  let changed = false;
+  const used = { ...mine.used };
+  for (const [k, theirs] of Object.entries(other.used)) {
+    const ours = used[k];
+    if (!ours) {
+      used[k] = theirs;
+      changed = true;
+      continue;
+    }
+    const earliest = theirs.usedAt < ours.usedAt ? theirs : ours;
+    const synced = ours.synced || theirs.synced;
+    const note = ours.synced ? ours.note : theirs.synced ? theirs.note : ours.note;
+    if (earliest !== ours || synced !== ours.synced || note !== ours.note) {
+      used[k] = { ...earliest, synced, note };
+      changed = true;
+    }
+  }
+  return changed ? { ...mine, used } : mine;
 }
 
 /** Forget synced passes from before `keepFromDate` (YYYY-MM-DD), so storage stays small.

@@ -140,6 +140,7 @@ checks payments in the same request. One slow step blocks everyone.
   proposal, because then skipping never touches money)
 - What happens if the balance is too low at cutoff (allow small dues? block the pass?)
 - Refund rule for late skips (proposal: none, because skips close at cutoff)
+- A student who skipped a meal but still ate it (the counter flags this): charge them, warn them, or let it go?
 
 ---
 
@@ -179,7 +180,7 @@ All money is stored in **paise** (whole numbers), never decimals.
 | Database + login | **Supabase** (Postgres, Auth phone OTP, RLS) | Free tier, RLS built in, fresh expiring OTPs |
 | Live counters | **Upstash Redis** | Only if the load test needs it |
 | Payments | **Razorpay hosted checkout, test mode** | We never see card or bank details |
-| Meal Pass | Ed25519 signatures (Node `crypto`, browser WebCrypto) | Counter can verify but cannot forge passes |
+| Meal Pass | Ed25519 signatures (Node `crypto` on the server, `@noble/ed25519` on the counter), QR read with `jsQR` | Counter can verify but cannot forge passes; QR reading works on Android and iPhone browsers |
 | Tests | **Vitest** for rules, **k6** for load | Fast, simple |
 | Later | Flutter or a PWA wrapper for the Play Store | Only after the pilot works |
 
@@ -212,7 +213,7 @@ Findings: ______________________________________________
 
 **Phase 2 — Insight**
 - Manager headcount screen, Saved Plates counter, cutoff charge job
-- Counter screen that scans Meal Passes offline and syncs
+- Counter screen that scans Meal Passes offline and syncs (built: `/counter`)
 
 **Gate:** the mess manager uses Pashmina's headcount for real meals.
 
@@ -248,4 +249,4 @@ Findings: ______________________________________________
 | Existing college system | Needs admin approval before replacing or connecting to it |
 | SMS cost for OTP | Supabase phone login needs an SMS provider; choose one and check its free/paid limits before the pilot |
 | Thin research | ~5 reviews read in depth: treat them as signals, re-check with the pilot hostel |
-| Offline Meal Pass reuse | Counter remembers accepted passes and syncs; a pass is only valid for its own meal and date |
+| Offline Meal Pass reuse | Counter remembers accepted passes and syncs; a pass is only valid for its own meal and date. Two counters offline could each accept the same pass once (e.g. a shared screenshot): the sync flags it as a duplicate for the mess office |

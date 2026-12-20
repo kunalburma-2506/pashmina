@@ -3,6 +3,7 @@ import {
   applySyncResults,
   emptyState,
   flagged,
+  mergeStates,
   MAX_SYNC_BATCH,
   parseState,
   prune,
@@ -86,5 +87,40 @@ describe("counter memory", () => {
     expect(parseState(JSON.stringify({ version: 9 }), () => "new").counterId).toBe("new");
     const saved = JSON.stringify(recordUse(emptyState("c7"), pass("asha"), "a", t0));
     expect(parseState(saved, () => "new").counterId).toBe("c7");
+  });
+});
+
+describe("two tabs of the same counter (mergeStates)", () => {
+  it("never loses a pass accepted in either tab", () => {
+    const base = emptyState("c1");
+    const tabA = recordUse(base, pass("asha"), "a", t0);
+    const tabB = recordUse(base, pass("ravi"), "r", later(1));
+    const merged = mergeStates(tabA, tabB);
+    expect(Object.keys(merged.used).sort()).toEqual(["lunch-21:asha", "lunch-21:ravi"]);
+    expect(usedAtLookup(merged)("lunch-21", "ravi")).toBe(later(1).toISOString());
+  });
+
+  it("keeps the earliest time and counts it synced if either tab synced it", () => {
+    const tabA = applySyncResults(recordUse(emptyState("c1"), pass("asha"), "a", later(3)), [
+      { meal_id: "lunch-21", student_id: "asha", result: "recorded" },
+    ]);
+    const tabB = recordUse(emptyState("c1"), pass("asha"), "a", t0);
+    const merged = mergeStates(tabB, tabA);
+    const e = merged.used["lunch-21:asha"];
+    expect(e.usedAt).toBe(t0.toISOString());
+    expect(e.synced).toBe(true);
+    expect(e.note).toBe("recorded");
+  });
+
+  it("returns the same object when nothing changes (no needless re-render)", () => {
+    const s = recordUse(emptyState("c1"), pass("asha"), "a", t0);
+    expect(mergeStates(s, s)).toBe(s);
+    expect(mergeStates(s, null)).toBe(s);
+  });
+
+  it("flags paused students for the mess office", () => {
+    let s = recordUse(emptyState("c1"), pass("asha"), "a", t0);
+    s = applySyncResults(s, [{ meal_id: "lunch-21", student_id: "asha", result: "inactive" }]);
+    expect(flagged(s, "lunch-21")).toHaveLength(1);
   });
 });

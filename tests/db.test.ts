@@ -61,7 +61,7 @@ async function one<T = Record<string, unknown>>(sql: string, params: unknown[] =
 async function mealId(type: string, offsetDays = 0, hostel = HOSTEL): Promise<string> {
   await asAdmin();
   const row = await one<{ id: string }>(
-    "select id from meals where hostel_id = $1 and type = $2::meal_type and date = current_date + $3::int",
+    "select id from meals where hostel_id = $1 and type = $2::meal_type and date = (now() at time zone 'Asia/Kolkata')::date + $3::int",
     [hostel, type, offsetDays],
   );
   return row.id;
@@ -84,11 +84,11 @@ beforeAll(async () => {
     update hostels set mess_manager_id = '${MANAGER_USER}' where id = '${HOSTEL}';
     insert into hostels (id, name) values ('${OTHER_HOSTEL}', 'Deodar House (fake)');
     -- One meal whose cutoff is still ahead, one already past, one in another hostel.
-    update meals set cutoff_at = now() + interval '1 hour' where hostel_id = '${HOSTEL}' and date = current_date and type = 'dinner';
-    update meals set cutoff_at = now() - interval '1 hour' where hostel_id = '${HOSTEL}' and date = current_date and type = 'breakfast';
-    update meals set cutoff_at = now() + interval '1 day' where hostel_id = '${HOSTEL}' and date > current_date;
+    update meals set cutoff_at = now() + interval '1 hour' where hostel_id = '${HOSTEL}' and date = (now() at time zone 'Asia/Kolkata')::date and type = 'dinner';
+    update meals set cutoff_at = now() - interval '1 hour' where hostel_id = '${HOSTEL}' and date = (now() at time zone 'Asia/Kolkata')::date and type = 'breakfast';
+    update meals set cutoff_at = now() + interval '1 day' where hostel_id = '${HOSTEL}' and date > (now() at time zone 'Asia/Kolkata')::date;
     insert into meals (hostel_id, date, type, cutoff_at, price_paise)
-      values ('${OTHER_HOSTEL}', current_date, 'dinner', now() + interval '1 hour', 7000);
+      values ('${OTHER_HOSTEL}', (now() at time zone 'Asia/Kolkata')::date, 'dinner', now() + interval '1 hour', 7000);
   `);
 }, 60_000);
 
@@ -222,7 +222,7 @@ describe("booking functions (same rules as lib/rules/booking.ts)", () => {
 
   it("Saved Plates counts skips in my hostel", async () => {
     await asUser(ASHA_USER);
-    const r = await one<{ n: number }>("select saved_plates(current_date) as n");
+    const r = await one<{ n: number }>("select saved_plates((now() at time zone 'Asia/Kolkata')::date) as n");
     expect(r.n).toBe(2); // the two Loom skips (tonight's dinner was un-skipped)
   });
 });
@@ -299,33 +299,39 @@ describe("money (server only)", () => {
 describe("counter sync (record_meal_passes, 0002_counter.sql)", () => {
   const COUNTER_A = "counter-aaaa";
   const COUNTER_B = "counter-bbbb";
+  const now = () => new Date().toISOString();
 
   async function studentId(phone: string): Promise<string> {
     await asAdmin();
     return (await one<{ id: string }>("select id from students where phone = $1", [phone])).id;
   }
-  async function record(entries: unknown[], counter = COUNTER_A) {
-    await asUser(MANAGER_USER);
+  // The sync route calls this with the SERVICE key, after checking the signature
+  // and that the caller is a manager. We do the same here.
+  async function record(entries: unknown[], counter = COUNTER_A, manager: string | null = MANAGER_USER) {
+    await asUser(null, "service_role");
     const r = await one<{ r: { meal_id: string; student_id: string; result: string }[] }>(
-      "select record_meal_passes($1::jsonb, $2) as r",
-      [JSON.stringify(entries), counter],
+      "select record_meal_passes($1::jsonb, $2, $3) as r",
+      [JSON.stringify(entries), counter, manager],
     );
     return r.r.map((x) => x.result);
+  }
+  async function bookingStatus(mealIdValue: string, student: string) {
+    await asAdmin();
+    return (await one<{ status: string }>("select status from bookings where meal_id = $1 and student_id = $2", [mealIdValue, student]))
+      ?.status;
   }
 
   it("records a pass and marks the booking eaten", async () => {
     const lunch = await mealId("lunch");
     const kabir = await studentId("919999000003");
-    expect(await record([{ meal_id: lunch, student_id: kabir, used_at: new Date().toISOString() }])).toEqual(["recorded"]);
-    await asAdmin();
-    const b = await one<{ status: string }>("select status from bookings where meal_id = $1 and student_id = $2", [lunch, kabir]);
-    expect(b.status).toBe("consumed");
+    expect(await record([{ meal_id: lunch, student_id: kabir, used_at: now() }])).toEqual(["recorded"]);
+    expect(await bookingStatus(lunch, kabir)).toBe("consumed");
   });
 
   it("the same pass sent again by the same counter gets the same answer", async () => {
     const lunch = await mealId("lunch");
     const kabir = await studentId("919999000003");
-    expect(await record([{ meal_id: lunch, student_id: kabir, used_at: new Date().toISOString() }])).toEqual(["recorded"]);
+    expect(await record([{ meal_id: lunch, student_id: kabir, used_at: now() }])).toEqual(["recorded"]);
     await asAdmin();
     expect((await one<{ n: number }>("select count(*)::int as n from meal_passes where meal_id = $1", [lunch])).n).toBe(1);
   });
@@ -333,33 +339,41 @@ describe("counter sync (record_meal_passes, 0002_counter.sql)", () => {
   it("the same pass from a second counter is a duplicate", async () => {
     const lunch = await mealId("lunch");
     const kabir = await studentId("919999000003");
-    expect(await record([{ meal_id: lunch, student_id: kabir, used_at: new Date().toISOString() }], COUNTER_B)).toEqual([
-      "duplicate",
-    ]);
+    expect(await record([{ meal_id: lunch, student_id: kabir, used_at: now() }], COUNTER_B)).toEqual(["duplicate"]);
   });
 
-  it("a student who had skipped is flagged and their skip is kept", async () => {
-    const lunch = await mealId("lunch", 1); // Asha skipped this in the Loom test
-    const asha = await studentId("919999000001");
-    expect(await record([{ meal_id: lunch, student_id: asha, used_at: new Date().toISOString() }])).toEqual(["skipped_meal"]);
-    expect(await record([{ meal_id: lunch, student_id: asha, used_at: new Date().toISOString() }])).toEqual(["skipped_meal"]);
-    await asAdmin();
-    const b = await one<{ status: string }>("select status from bookings where meal_id = $1 and student_id = $2", [lunch, asha]);
-    expect(b.status).toBe("skipped");
-  });
-
-  it("rejects another hostel's meal, unknown students and broken data, but keeps the good ones", async () => {
+  it("a student who had skipped is flagged and their skip is kept (not charged)", async () => {
     const lunch = await mealId("lunch");
+    const asha = await studentId("919999000001");
+    await asAdmin();
+    await db.query("insert into bookings (student_id, meal_id, status) values ($1, $2, 'skipped')", [asha, lunch]);
+    expect(await record([{ meal_id: lunch, student_id: asha, used_at: now() }])).toEqual(["skipped_meal"]);
+    expect(await record([{ meal_id: lunch, student_id: asha, used_at: now() }])).toEqual(["skipped_meal"]);
+    expect(await bookingStatus(lunch, asha)).toBe("skipped");
+  });
+
+  it("a paused student's pass is saved but flagged", async () => {
+    const snacks = await mealId("snacks");
+    const paused = await studentId("919999000050"); // every 50th seeded student is inactive
+    expect(await record([{ meal_id: snacks, student_id: paused, used_at: now() }])).toEqual(["inactive"]);
+    expect(await bookingStatus(snacks, paused)).toBe("consumed");
+  });
+
+  it("rejects another hostel, a future day, unknown students and broken data, but keeps the good ones", async () => {
+    const lunch = await mealId("lunch");
+    const tomorrow = await mealId("lunch", 1);
     const other = await mealId("dinner", 0, OTHER_HOSTEL);
     const ravi = await studentId("919999000002");
     const results = await record([
-      { meal_id: other, student_id: ravi, used_at: new Date().toISOString() },
-      { meal_id: lunch, student_id: "99999999-0000-4000-8000-000000000000", used_at: new Date().toISOString() },
+      { meal_id: other, student_id: ravi, used_at: now() },
+      { meal_id: tomorrow, student_id: ravi, used_at: now() },
+      { meal_id: lunch, student_id: "99999999-0000-4000-8000-000000000000", used_at: now() },
       { meal_id: "not-a-uuid", student_id: ravi },
       { meal_id: lunch, student_id: ravi, used_at: "garbage-time" },
-      { meal_id: lunch, student_id: ravi, used_at: new Date().toISOString() },
+      { meal_id: lunch, student_id: ravi, used_at: now() },
     ]);
-    expect(results).toEqual(["rejected", "rejected", "rejected", "rejected", "recorded"]);
+    expect(results).toEqual(["rejected", "rejected", "rejected", "rejected", "rejected", "recorded"]);
+    expect(await bookingStatus(tomorrow, ravi)).toBeUndefined(); // tomorrow untouched: Ravi can still skip it
   });
 
   it("a time in the future is saved as now", async () => {
@@ -367,33 +381,58 @@ describe("counter sync (record_meal_passes, 0002_counter.sql)", () => {
     const ravi = await studentId("919999000002");
     await record([{ meal_id: snacks, student_id: ravi, used_at: "2099-01-01T00:00:00Z" }]);
     await asAdmin();
-    const p = await one<{ future: boolean }>("select used_at > now() as future from meal_passes where meal_id = $1", [snacks]);
+    const p = await one<{ future: boolean }>(
+      "select used_at > now() as future from meal_passes where meal_id = $1 and student_id = $2",
+      [snacks, ravi],
+    );
     expect(p.future).toBe(false);
   });
 
-  it("students and signed-out visitors cannot record passes or read counts", async () => {
+  it("refuses the whole batch if the caller isn't a manager (so the counter keeps its passes)", async () => {
+    const lunch = await mealId("lunch");
+    const ravi = await studentId("919999000002");
+    await expect(record([{ meal_id: lunch, student_id: ravi }], COUNTER_A, ASHA_USER)).rejects.toThrow(/not allowed/);
+    await expect(record([{ meal_id: lunch, student_id: ravi }], COUNTER_A, null)).rejects.toThrow(/not allowed/);
+  });
+
+  it("browsers can't call it directly, not even with the manager's login", async () => {
     const lunch = await mealId("lunch");
     const asha = await studentId("919999000001");
+    const entries = JSON.stringify([{ meal_id: lunch, student_id: asha }]);
+    for (const [user, role] of [
+      [MANAGER_USER, "authenticated"],
+      [ASHA_USER, "authenticated"],
+      [null, "anon"],
+    ] as const) {
+      await asUser(user, role);
+      await expect(db.query("select record_meal_passes($1::jsonb, 'counter-x1', $2)", [entries, MANAGER_USER])).rejects.toThrow(
+        /permission denied/,
+      );
+    }
     await asUser(ASHA_USER);
-    await expect(
-      db.query("select record_meal_passes($1::jsonb, 'counter-x1')", [JSON.stringify([{ meal_id: lunch, student_id: asha }])]),
-    ).resolves.toMatchObject({ rows: [{ record_meal_passes: [{ result: "rejected" }] }] });
     await expect(db.query("select meal_served_count($1)", [lunch])).rejects.toThrow(/not allowed/);
     await expect(db.query("select * from meal_passes")).resolves.toMatchObject({ rows: [] });
-    await asUser(null, "anon");
-    await expect(db.query("select record_meal_passes('[]'::jsonb, 'counter-x1')")).rejects.toThrow(/permission denied/);
   });
 
   it("refuses oversized batches and bad counter ids", async () => {
-    await asUser(MANAGER_USER);
-    const many = JSON.stringify(Array.from({ length: 201 }, () => ({})));
-    await expect(db.query("select record_meal_passes($1::jsonb, 'counter-x1')", [many])).rejects.toThrow(/200/);
-    await expect(db.query("select record_meal_passes('[]'::jsonb, 'x')")).rejects.toThrow(/counter id/);
+    const many = Array.from({ length: 201 }, () => ({}));
+    await expect(record(many)).rejects.toThrow(/200/);
+    await expect(record([], "x")).rejects.toThrow(/counter id/);
+  });
+
+  it("a Skip can't undo a meal the counter already marked as eaten", async () => {
+    const dinner = await mealId("dinner"); // cutoff still ahead
+    const asha = await studentId("919999000001");
+    expect(await record([{ meal_id: dinner, student_id: asha, used_at: now() }])).toEqual(["recorded"]);
+    await asUser(ASHA_USER);
+    const r = await one<{ r: unknown }>("select set_booking($1, 'skipped', 'tap-after-eating-1') as r", [dinner]);
+    expect(r.r).toEqual({ ok: false, reason: "already_consumed" });
+    expect(await bookingStatus(dinner, asha)).toBe("consumed");
   });
 
   it("the manager sees how many plates were served", async () => {
     const lunch = await mealId("lunch");
     await asUser(MANAGER_USER);
-    expect((await one<{ n: number }>("select meal_served_count($1) as n", [lunch])).n).toBe(2); // Kabir + Ravi
+    expect((await one<{ n: number }>("select meal_served_count($1) as n", [lunch])).n).toBe(3); // Kabir, Asha, Ravi
   });
 });

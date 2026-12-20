@@ -36,13 +36,18 @@ export async function studentFromRequest(
   return { client, student: data as StudentRow };
 }
 
+/** The login token from "Authorization: Bearer ...", or null. */
+export function bearerToken(req: Request): string | null {
+  return req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || null;
+}
+
 /**
  * A database client that acts as whoever sent the request (student or mess
  * manager), using the login token in the Authorization header. RLS and the
  * database functions decide what they may do. Returns null with no token.
  */
 export function userClientFromRequest(req: Request): SupabaseClient | null {
-  const token = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+  const token = bearerToken(req);
   if (!token) return null;
   return createClient(env("NEXT_PUBLIC_SUPABASE_URL"), env("NEXT_PUBLIC_SUPABASE_ANON_KEY"), {
     ...noSession,
