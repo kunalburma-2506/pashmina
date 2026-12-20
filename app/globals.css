@@ -1,0 +1,150 @@
+/* Pashmina: warm, woven, handmade. Palette from plan.md section 1. */
+:root {
+  --walnut: #4a2c2a;
+  --walnut-soft: #6b4744;
+  --saffron: #e3a72f;
+  --madder: #a23b2a;
+  --chinar: #d9622b;
+  --cream: #f6efe4;
+  --wool: #fffaf2;
+  --thread: #e6d8c3;
+  --moss: #4f7a4a;
+  --radius: 18px;
+  --shadow: 0 2px 0 rgba(74, 44, 42, 0.08), 0 8px 24px rgba(74, 44, 42, 0.08);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  background: var(--cream);
+  color: var(--walnut);
+  font-family: "Segoe UI", system-ui, -apple-system, Roboto, "Noto Sans", sans-serif;
+  font-size: 17px;
+  line-height: 1.45;
+}
+
+/* The woven border: two crossing thread stripes, like the edge of a shawl. */
+.weave {
+  height: 14px;
+  background:
+    repeating-linear-gradient(45deg, var(--madder) 0 6px, transparent 6px 12px),
+    repeating-linear-gradient(-45deg, var(--saffron) 0 6px, var(--walnut) 6px 12px);
+}
+
+.shell { max-width: 560px; margin: 0 auto; padding: 0 16px 96px; }
+
+.brand {
+  display: flex; align-items: baseline; justify-content: space-between;
+  padding: 18px 0 6px;
+}
+.brand h1 { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: 28px; letter-spacing: 0.5px; }
+.brand small { color: var(--walnut-soft); }
+
+h2 { font-family: Georgia, serif; font-size: 20px; margin: 22px 0 10px; }
+
+.card {
+  background: var(--wool);
+  border: 1px solid var(--thread);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 16px;
+  margin: 12px 0;
+}
+
+.meal { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.meal .what { flex: 1; min-width: 0; }
+.meal .type { font-weight: 700; text-transform: capitalize; }
+.meal .menu { color: var(--walnut-soft); font-size: 15px; }
+.meal .cutoff { font-size: 13px; color: var(--walnut-soft); margin-top: 2px; }
+.meal.skipped { opacity: 0.75; }
+.meal.skipped .type { text-decoration: line-through; text-decoration-color: var(--madder); }
+
+button, .button {
+  font: inherit;
+  border: 0;
+  border-radius: 999px;
+  padding: 12px 18px;
+  min-height: 48px;
+  cursor: pointer;
+  background: var(--madder);
+  color: var(--wool);
+  font-weight: 600;
+}
+button.soft { background: var(--thread); color: var(--walnut); }
+button.saffron { background: var(--saffron); color: var(--walnut); }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+input {
+  font: inherit;
+  width: 100%;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--thread);
+  background: var(--wool);
+  color: var(--walnut);
+}
+label { display: block; font-weight: 600; margin: 12px 0 6px; }
+
+.note { font-size: 15px; color: var(--walnut-soft); }
+.ok { color: var(--moss); }
+.bad { color: var(--madder); }
+.toast {
+  position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%);
+  background: var(--walnut); color: var(--wool);
+  padding: 12px 18px; border-radius: 14px; max-width: 92vw; z-index: 20;
+  box-shadow: var(--shadow);
+}
+
+.plates {
+  display: flex; align-items: center; gap: 12px;
+  background: linear-gradient(135deg, var(--saffron), var(--chinar));
+  color: var(--walnut);
+}
+.plates b { font-size: 30px; font-family: Georgia, serif; }
+
+.nav {
+  position: fixed; bottom: 0; left: 0; right: 0;
+  background: var(--wool); border-top: 1px solid var(--thread);
+  display: flex; justify-content: space-around; padding: 6px 0 10px; z-index: 10;
+}
+.nav a {
+  color: var(--walnut-soft); text-decoration: none; font-size: 13px;
+  display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 12px; border-radius: 12px;
+}
+.nav a.active { color: var(--madder); font-weight: 700; background: var(--cream); }
+.nav span { font-size: 20px; }
+
+/* The Loom: a week grid */
+.loom { width: 100%; border-collapse: separate; border-spacing: 6px; }
+.loom th { font-size: 13px; color: var(--walnut-soft); font-weight: 600; text-transform: capitalize; }
+.loom td.day { font-weight: 600; font-size: 14px; white-space: nowrap; }
+.loom .cell {
+  width: 100%; min-height: 44px; padding: 6px; border-radius: 12px; font-size: 12px;
+  background: var(--wool); color: var(--walnut); border: 2px solid var(--thread); font-weight: 600;
+}
+.loom .cell.picked { border-color: var(--madder); background: #f3d9d2; }
+.loom .cell.skipped { background: var(--thread); text-decoration: line-through; }
+.loom .cell.closed { opacity: 0.4; }
+
+/* Ledger Thread */
+.thread { list-style: none; padding: 0; margin: 0; }
+.thread li { border-left: 3px solid var(--thread); padding: 0 0 14px 16px; position: relative; }
+.thread li::before {
+  content: ""; position: absolute; left: -8px; top: 4px; width: 13px; height: 13px;
+  border-radius: 50%; background: var(--thread); border: 2px solid var(--wool);
+}
+.thread li.paid::before { background: var(--moss); }
+.thread li.pending::before { background: var(--saffron); }
+.thread li.failed::before { background: var(--madder); }
+.steps { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.step { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--thread); }
+.step.done { background: #dbe7d6; }
+.step.badstep { background: #f3d9d2; color: var(--madder); }
+
+.balance { font-family: Georgia, serif; font-size: 40px; margin: 4px 0; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; }
+
+.qr { display: block; margin: 8px auto; width: 240px; height: 240px; image-rendering: pixelated; }
+
+.count { font-family: Georgia, serif; font-size: 44px; line-height: 1; }

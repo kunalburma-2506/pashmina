@@ -9,3 +9,6 @@ coverage/
 .vercel
 next-env.d.ts
 *.tsbuildinfo
+
+# load test tokens for fake users (credentials, never commit)
+load/*.json

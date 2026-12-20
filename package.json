@@ -7,7 +7,9 @@
     "build": "next build",
     "start": "next start",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "make-pass-keys": "node scripts/make-pass-keys.mjs",
+    "load:prepare": "node --env-file=.env.local scripts/make-load-users.mjs 2000"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.1",

@@ -1,0 +1,10 @@
+{
+  "name": "Pashmina — hostel mess",
+  "short_name": "Pashmina",
+  "description": "Meals on by default, skip in one tap, and always know where your money is.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F6EFE4",
+  "theme_color": "#4A2C2A",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

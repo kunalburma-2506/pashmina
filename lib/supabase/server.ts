@@ -1,0 +1,46 @@
+// Supabase clients for API routes (server only, never imported by pages).
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+
+function env(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Missing environment variable ${name}`);
+  return value;
+}
+
+const noSession = { auth: { persistSession: false, autoRefreshToken: false } };
+
+/** Full-access client. Only for money moves and cron jobs. */
+export function serviceSupabase(): SupabaseClient {
+  return createClient(env("NEXT_PUBLIC_SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), noSession);
+}
+
+export interface StudentRow {
+  id: string;
+  hostel_id: string;
+  name: string;
+  active: boolean;
+}
+
+/**
+ * Who is calling? Reads the student's login token from the Authorization header
+ * and asks the database as that student. Because of RLS, the only student row
+ * they can read is their own, so this cannot be tricked into another student.
+ */
+export async function studentFromRequest(
+  req: Request,
+): Promise<{ client: SupabaseClient; student: StudentRow } | null> {
+  const token = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+  if (!token) return null;
+  const client = createClient(env("NEXT_PUBLIC_SUPABASE_URL"), env("NEXT_PUBLIC_SUPABASE_ANON_KEY"), {
+    ...noSession,
+    global: { headers: { Authorization: `Bearer ${token}` } },
+  });
+  const { data, error } = await client.from("students").select("id, hostel_id, name, active").maybeSingle();
+  if (error || !data) return null;
+  return { client, student: data as StudentRow };
+}
+
+/** Same JSON shape for every error, in plain words. */
+export function fail(status: number, message: string): Response {
+  return Response.json({ ok: false, message }, { status });
+}
