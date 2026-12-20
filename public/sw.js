@@ -2,8 +2,8 @@
 // Pages: try the network first, fall back to the saved copy.
 // Static files (/_next/static, icons): saved copy first, they never change.
 // API calls and Supabase are never cached here (money and bookings must be live).
-const CACHE = "pashmina-v1";
-const SHELL = ["/", "/loom", "/pass", "/wallet", "/login", "/manifest.webmanifest", "/icon.svg"];
+const CACHE = "pashmina-v2";
+const SHELL = ["/", "/loom", "/pass", "/wallet", "/login", "/counter", "/manager", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

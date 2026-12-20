@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import Shell from "@/components/Shell";
 import { dayName, istDate, istTime } from "@/components/useStudent";
@@ -13,6 +14,7 @@ interface Row {
   cutoff_at: string;
   booked: number | null;
   skipped: number | null;
+  served: number | null;
 }
 
 // Mess manager: headcounts only. No phone numbers, no wallets (RLS + meal_headcount).
@@ -49,9 +51,17 @@ export default function ManagerPage() {
       .order("cutoff_at");
     const withCounts = await Promise.all(
       (meals ?? []).map(async (m) => {
-        const { data } = await supabase.rpc("meal_headcount", { p_meal_id: m.id });
+        const [{ data }, { data: served }] = await Promise.all([
+          supabase.rpc("meal_headcount", { p_meal_id: m.id }),
+          supabase.rpc("meal_served_count", { p_meal_id: m.id }),
+        ]);
         const c = (data as { booked: number; skipped: number }[] | null)?.[0];
-        return { ...m, booked: c?.booked ?? null, skipped: c?.skipped ?? null } as Row;
+        return {
+          ...m,
+          booked: c?.booked ?? null,
+          skipped: c?.skipped ?? null,
+          served: typeof served === "number" ? served : null,
+        } as Row;
       }),
     );
     setRows(withCounts);
@@ -66,6 +76,11 @@ export default function ManagerPage() {
   return (
     <Shell title="Headcount" subtitle={hostel ?? "mess manager"} hideNav>
       {message && <p className="note">{message}</p>}
+      {!message && hostel && (
+        <Link className="button" href="/counter" style={{ display: "inline-block", textDecoration: "none" }}>
+          Open the counter (scan Meal Passes)
+        </Link>
+      )}
       {rows.map((r) => (
         <div key={r.id} className="card meal">
           <div className="what">
@@ -74,6 +89,7 @@ export default function ManagerPage() {
             </div>
             <div className="cutoff">
               {Date.now() < new Date(r.cutoff_at).getTime() ? `Final at ${istTime(r.cutoff_at)}` : "Final"} · {r.skipped ?? "–"} skipped
+              {r.served ? ` · ${r.served} served` : ""}
             </div>
           </div>
           <div className="count" aria-label="plates to cook">
