@@ -79,9 +79,13 @@ screen has a button for it). Log in there once as the mess manager, **while onli
 - Big green ✓ = serve. Big red ✕ says why: already used (with the time), wrong meal,
   wrong day, other hostel, or not a real pass.
 - Accepted passes are sent to the server every 15 seconds when online. The server
-  checks every signature again, marks the meal as eaten, and flags two cases for the
-  mess office: a pass already used at **another** counter, and a student who had
-  **skipped** that meal.
+  checks every signature again (browsers can't record passes directly, not even with
+  the manager login), marks the meal as eaten, and flags these for the mess office:
+  a pass already used at **another** counter, a student who had **skipped** that meal,
+  a **paused** account, and passes sent more than a week late.
+- "Ready for offline" at the top means the page itself is saved on the phone, so it
+  opens even with no internet.
+- A counter left open in two tabs shares one memory, so a pass can't slip through twice.
 - The camera needs **https** (or localhost). A USB/Bluetooth QR scanner that types
   into the text box also works.
 - Keep the counter logged in. If its login expires while offline, it still checks

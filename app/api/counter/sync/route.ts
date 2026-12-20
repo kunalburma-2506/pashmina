@@ -26,7 +26,12 @@ export async function POST(req: Request) {
     if (!prepared) return fail(400, "Send between 0 and 200 passes at a time.");
 
     const service = serviceSupabase();
-    const { data: managed } = await service.from("hostels").select("id").eq("mess_manager_id", who.user.id).limit(1);
+    const { data: managed, error: managedError } = await service
+      .from("hostels")
+      .select("id")
+      .eq("mess_manager_id", who.user.id)
+      .limit(1);
+    if (managedError) return fail(500, "Couldn't save passes right now. They are kept on this counter and will be sent again.");
     if (!managed || managed.length === 0) return fail(403, "This login isn't the mess manager. Log in as the manager to send passes.");
 
     let saved: SyncResult[] = [];

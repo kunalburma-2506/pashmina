@@ -12,6 +12,7 @@ export type SyncNote =
   | "duplicate" // another counter had already accepted this pass
   | "skipped_meal" // saved, but the student had skipped this meal
   | "inactive" // saved, but the student's account is paused
+  | "too_old" // real pass, but sent more than 7 days late: not saved
   | "rejected"; // server refused it (bad signature, wrong hostel...)
 
 export interface UsedEntry {
@@ -102,7 +103,11 @@ export function flagged(state: CounterState, mealId: string): UsedEntry[] {
   return Object.values(state.used).filter(
     (e) =>
       e.mealId === mealId &&
-      (e.note === "duplicate" || e.note === "skipped_meal" || e.note === "inactive" || e.note === "rejected"),
+      (e.note === "duplicate" ||
+        e.note === "skipped_meal" ||
+        e.note === "inactive" ||
+        e.note === "too_old" ||
+        e.note === "rejected"),
   );
 }
 

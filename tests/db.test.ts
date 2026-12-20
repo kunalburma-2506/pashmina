@@ -436,3 +436,45 @@ describe("counter sync (record_meal_passes, 0002_counter.sql)", () => {
     expect((await one<{ n: number }>("select meal_served_count($1) as n", [lunch])).n).toBe(3); // Kabir, Asha, Ravi
   });
 });
+
+describe("counter sync: late syncs (counter offline for days)", () => {
+  const TODAY = "(now() at time zone 'Asia/Kolkata')::date";
+  async function pastMeal(daysAgo: number, type: string): Promise<string> {
+    await asAdmin();
+    const r = await one<{ id: string }>(
+      `insert into meals (hostel_id, date, type, cutoff_at, price_paise)
+       values ($1, ${TODAY} - $2::int, $3::meal_type, now() - ($2::int || ' days')::interval, 7000) returning id`,
+      [HOSTEL, daysAgo, type],
+    );
+    return r.id;
+  }
+  async function send(mealIdValue: string, phone: string) {
+    await asAdmin();
+    const student = (await one<{ id: string }>("select id from students where phone = $1", [phone])).id;
+    await asUser(null, "service_role");
+    const r = await one<{ r: { result: string }[] }>("select record_meal_passes($1::jsonb, 'counter-late', $2) as r", [
+      JSON.stringify([{ meal_id: mealIdValue, student_id: student, used_at: new Date().toISOString() }]),
+      MANAGER_USER,
+    ]);
+    return r.r[0].result;
+  }
+
+  it("a pass from 3 days ago (counter was offline) is still recorded", async () => {
+    expect(await send(await pastMeal(3, "lunch"), "919999000004")).toBe("recorded");
+  });
+
+  it("a pass from over a week ago comes back as too_old, not as a fake", async () => {
+    const old = await pastMeal(10, "lunch");
+    expect(await send(old, "919999000004")).toBe("too_old");
+    await asAdmin();
+    expect((await one<{ n: number }>("select count(*)::int as n from meal_passes where meal_id = $1", [old])).n).toBe(0);
+  });
+
+  it("the old browser-callable version of the function no longer exists", async () => {
+    await asAdmin();
+    const r = await one<{ n: number }>(
+      "select count(*)::int as n from pg_proc where proname = 'record_meal_passes' and pronargs = 2",
+    );
+    expect(r.n).toBe(0);
+  });
+});

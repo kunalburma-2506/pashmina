@@ -59,11 +59,17 @@ export default function QrScanner({ onCode, paused }: { onCode: (text: string) =
         }
         stream = next;
         // If the camera is taken away (call, other app), try again once we're visible.
-        next.getVideoTracks().forEach((t) =>
+        next.getVideoTracks().forEach((t) => {
           t.addEventListener("ended", () => {
             if (!stopped && document.visibilityState === "visible") setTimeout(start, 500);
-          }),
-        );
+          });
+          // Some phones "mute" the camera instead of ending it. If it stays muted, restart.
+          t.addEventListener("mute", () => {
+            setTimeout(() => {
+              if (!stopped && t.muted && document.visibilityState === "visible") start();
+            }, 3000);
+          });
+        });
         const video = videoRef.current;
         if (video) {
           video.srcObject = next;
@@ -77,7 +83,7 @@ export default function QrScanner({ onCode, paused }: { onCode: (text: string) =
 
     function onVisible() {
       if (document.visibilityState !== "visible" || stopped) return;
-      if (!isLive()) start();
+      if (!isLive() || stream?.getVideoTracks().some((t) => t.muted)) start();
       else videoRef.current?.play().catch(() => {});
     }
 
@@ -124,7 +130,13 @@ export default function QrScanner({ onCode, paused }: { onCode: (text: string) =
           </button>
         </div>
       ) : (
-        <div className="scanner-frame" aria-hidden />
+        <>
+          <div className="scanner-frame" aria-hidden />
+          {/* Always there, in case the picture freezes without an error. */}
+          <button type="button" className="soft scanner-restart" onClick={() => setAttempt((a) => a + 1)}>
+            Restart camera
+          </button>
+        </>
       )}
       <canvas ref={canvasRef} hidden />
     </div>

@@ -31,11 +31,20 @@ self.addEventListener("message", (event) => {
       }
     })
     .slice(0, 300);
+  // Code files never change (their names include a hash), so a saved copy is fine.
+  // Pages are always fetched again, so the offline copy is the newest one.
+  const save = (c, u) =>
+    new URL(u).pathname.startsWith("/_next/static/")
+      ? c.match(u).then((hit) => !!hit || c.add(u).then(() => true, () => false))
+      : c.add(u).then(() => true, () => false);
   event.waitUntil(
     caches
       .open(CACHE)
-      .then((c) => Promise.all(urls.map((u) => c.match(u).then((hit) => hit || c.add(u).catch(() => {})))))
-      .then(() => event.ports[0] && event.ports[0].postMessage({ ok: true, count: urls.length })),
+      .then((c) => Promise.all(urls.map((u) => save(c, u))))
+      .then((done) => {
+        const saved = done.filter(Boolean).length;
+        if (event.ports[0]) event.ports[0].postMessage({ ok: saved === urls.length, saved, total: urls.length });
+      }),
   );
 });
 

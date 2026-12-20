@@ -125,7 +125,9 @@ function keepPageOffline(onReady: () => void) {
         .map((e) => e.name)
         .filter((u) => u.startsWith(`${location.origin}/_next/static/`));
       const channel = new MessageChannel();
-      channel.port1.onmessage = () => onReady();
+      channel.port1.onmessage = (e) => {
+        if (e.data?.ok) onReady();
+      };
       reg.active?.postMessage({ type: "cache-urls", urls: [...urls, location.href] }, [channel.port2]);
     })
     .catch(() => {});
@@ -242,9 +244,13 @@ export default function CounterPage() {
     // Other tabs of this counter.
     const onStorage = (e: StorageEvent) => e.key === STATE_KEY && pullFromOtherTabs();
     window.addEventListener("storage", onStorage);
-    // Sound needs one tap first.
-    window.addEventListener("pointerdown", unlockAudio);
-    window.addEventListener("keydown", unlockAudio);
+    // Sound needs one tap first (iPhones only accept touchend/click for this).
+    const soundEvents = ["pointerup", "touchend", "click", "keydown"] as const;
+    const onGesture = () => {
+      unlockAudio();
+      if (audio?.state === "running") soundEvents.forEach((ev) => window.removeEventListener(ev, onGesture));
+    };
+    soundEvents.forEach((ev) => window.addEventListener(ev, onGesture));
     // Keep the screen awake where the browser allows it.
     let lock: { release: () => Promise<void> } | null = null;
     const nav = navigator as Navigator & { wakeLock?: { request: (t: "screen") => Promise<{ release: () => Promise<void> }> } };
@@ -257,8 +263,7 @@ export default function CounterPage() {
     return () => {
       clearInterval(tick);
       window.removeEventListener("storage", onStorage);
-      window.removeEventListener("pointerdown", unlockAudio);
-      window.removeEventListener("keydown", unlockAudio);
+      soundEvents.forEach((ev) => window.removeEventListener(ev, onGesture));
       document.removeEventListener("visibilitychange", onVisible);
       lock?.release().catch(() => {});
     };
@@ -350,14 +355,15 @@ export default function CounterPage() {
     return () => clearInterval(id);
   }, [supabase, mealId, lastSync]);
 
-  // 6. Check one pass. "camera" reads of the same QR are ignored while it stays in view.
+  // 6. Check one pass. Camera and USB-scanner reads of the same QR are ignored while it
+  //    keeps coming (a QR held in view, a double trigger). Typing in the box is always checked.
   const handleCode = useCallback(
-    async (raw: string, source: "camera" | "typed") => {
+    async (raw: string, source: "camera" | "scanner" | "typed") => {
       const text = raw.trim();
       const now = Date.now();
       const last = lastCodeRef.current;
-      if (source === "camera" && last && last.text === text && now - last.at < SAME_CODE_IGNORE_MS) {
-        last.at = now; // still in view: keep ignoring it
+      if (source !== "typed" && last && last.text === text && now - last.at < SAME_CODE_IGNORE_MS) {
+        last.at = now; // still coming: keep ignoring it
         return;
       }
       if (busyRef.current || !rawKey || !meal || !stateRef.current) return;
@@ -388,12 +394,16 @@ export default function CounterPage() {
     let lastKey = 0;
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
-      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
+      // Only real text boxes keep their keys (the meal picker doesn't need them).
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
       const now = performance.now();
       if (now - lastKey > 300) buffer = "";
       lastKey = now;
       if (e.key === "Enter") {
-        if (buffer.length >= 20) handleCodeRef.current(buffer, "typed");
+        if (buffer.length >= 20) {
+          e.preventDefault();
+          handleCodeRef.current(buffer, "scanner");
+        }
         buffer = "";
       } else if (e.key.length === 1) {
         buffer += e.key;
@@ -559,7 +569,9 @@ export default function CounterPage() {
                     ? "had skipped this meal (not charged)."
                     : p.note === "inactive"
                       ? "account is paused (not charged)."
-                      : "the server refused this pass."}
+                      : p.note === "too_old"
+                        ? "sent more than a week late, so it wasn't recorded."
+                        : "the server refused this pass."}
               </li>
             ))}
           </ul>

@@ -13,11 +13,17 @@
 --                 charged). The booking stays "skipped" so the manager can decide.
 --   inactive      saved, but the student's account is paused (not charged either)
 --   duplicate     another counter had already accepted this pass (shared screenshot?)
---   rejected      not this manager's hostel, not today/yesterday, unknown student,
+--   too_old       a real pass for a meal more than 7 days ago (counter was offline
+--                 too long): not saved, shown to the mess office as "sent too late"
+--   rejected      not this manager's hostel, a future meal, unknown student,
 --                 or broken data
 -- Sending the same pass again from the same counter gives the same answer (safe retry).
 
 create index if not exists meal_passes_meal_idx on public.meal_passes (meal_id);
+
+-- An earlier draft of this function took (jsonb, text) and could be called from the
+-- browser. Remove it wherever it was installed.
+drop function if exists public.record_meal_passes(jsonb, text);
 
 create function public.record_meal_passes(p_entries jsonb, p_counter_id text, p_manager_id uuid) returns jsonb
 language plpgsql security definer set search_path = public as $$
@@ -30,6 +36,7 @@ declare
   v_ok boolean;
   v_hostel uuid;
   v_active boolean;
+  v_meal_date date;
   v_inserted integer;
   v_existing public.meal_passes;
   v_status public.booking_status;
@@ -53,6 +60,8 @@ begin
     v_ok := true;
     v_result := null;
     v_hostel := null;
+    v_meal_date := null;
+    v_active := null;
     v_status := null;
     begin
       v_meal_id := (v_entry ->> 'meal_id')::uuid;
@@ -63,12 +72,15 @@ begin
     end;
 
     if v_ok then
-      -- The meal must belong to a hostel this person manages, and be today's or
-      -- yesterday's (a counter may sync late-night dinner after midnight)...
-      select m.hostel_id into v_hostel
+      -- The meal must belong to a hostel this person manages, and not be in the future.
+      -- Counters can stay offline for days (they keep a week of meals), so passes up to
+      -- 7 days old are still accepted.
+      select m.hostel_id, m.date into v_hostel, v_meal_date
         from public.meals m join public.hostels h on h.id = m.hostel_id
-        where m.id = v_meal_id and h.mess_manager_id = p_manager_id
-          and m.date between v_today - 1 and v_today;
+        where m.id = v_meal_id and h.mess_manager_id = p_manager_id;
+      if v_meal_date > v_today then
+        v_hostel := null;
+      end if;
       -- ...and the student must live in that hostel.
       select s.active into v_active
         from public.students s where s.id = v_student_id and s.hostel_id = v_hostel;
@@ -79,6 +91,8 @@ begin
 
     if not v_ok then
       v_result := 'rejected';
+    elsif v_meal_date < v_today - 7 then
+      v_result := 'too_old';
     else
       -- A counter clock can be wrong; never accept a time in the future.
       if v_used_at > now() then

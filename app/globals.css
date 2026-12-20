@@ -201,3 +201,4 @@ label { display: block; font-weight: 600; margin: 12px 0 6px; }
 .verdict.ok, .verdict.bad { color: var(--wool); }
 body:has(.counter) { background: var(--walnut); }
 .scanner-problem button { margin-top: 8px; }
+.scanner-restart { position: absolute; right: 10px; bottom: 10px; min-height: 40px; padding: 8px 14px; font-size: 14px; opacity: 0.9; }
