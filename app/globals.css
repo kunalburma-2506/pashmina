@@ -202,3 +202,11 @@ label { display: block; font-weight: 600; margin: 12px 0 6px; }
 body:has(.counter) { background: var(--walnut); }
 .scanner-problem button { margin-top: 8px; }
 .scanner-restart { position: absolute; right: 10px; bottom: 10px; min-height: 40px; padding: 8px 14px; font-size: 14px; opacity: 0.9; }
+
+/* Header right side: subtitle + Log out */
+.brand-side { display: flex; align-items: baseline; gap: 12px; }
+.link-button {
+  background: none; color: var(--madder); padding: 4px 2px; min-height: 0; border-radius: 0;
+  font-weight: 600; text-decoration: underline; text-underline-offset: 3px;
+}
+.loom th.day { text-align: left; font-weight: 600; font-size: 14px; white-space: nowrap; color: var(--walnut); text-transform: none; }

@@ -1,16 +1,24 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { isAuthRetryableFetchError } from "@supabase/supabase-js";
 import Shell from "@/components/Shell";
+import { clearPersonalData, loadIdentity, saveIdentity } from "@/components/session";
 import { browserSupabase } from "@/lib/supabase/browser";
 
+/** Where to go after login: ?next=/counter etc. Only pages of this site. */
+function nextPage(fallback: string): string {
+  const next = new URLSearchParams(window.location.search).get("next");
+  return next && next.startsWith("/") && !next.startsWith("//") ? next : fallback;
+}
+
 // Phone OTP login. Supabase sends a NEW code every time "Send code" is pressed,
-// and each code expires after a few minutes (set in Supabase > Auth > Providers > Phone).
+// and each code expires after a few minutes (Supabase > Auth > Providers > Phone).
 export default function LoginPage() {
   const router = useRouter();
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
-  const [step, setStep] = useState<"phone" | "code">("phone");
+  const [step, setStep] = useState<"phone" | "code" | "linked-check">("phone");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -27,39 +35,77 @@ export default function LoginPage() {
     try {
       const { error } = await browserSupabase().auth.signInWithOtp({ phone: fullPhone });
       if (error) {
-        setMessage(`Couldn't send the code: ${error.message}`);
+        setMessage(
+          isAuthRetryableFetchError(error)
+            ? "No connection. Please check the internet and try again."
+            : `Couldn't send the code: ${error.message}`,
+        );
         return;
       }
+      setCode("");
+      setStep("code");
+      setMessage("We've sent a fresh 6-digit code. It works for a few minutes only.");
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "Couldn't reach the login service.");
-      return;
     } finally {
       setBusy(false);
     }
-    setStep("code");
-    setMessage("We've sent a fresh 6-digit code. It works for a few minutes only.");
+  }
+
+  /** After a good code: are you a student, the manager, or not on the list? */
+  async function whereToGo() {
+    const supabase = browserSupabase();
+    const { data, error } = await supabase.rpc("whoami");
+    if (error || !data) {
+      setStep("linked-check");
+      setMessage("You're logged in, but we couldn't reach the hostel list. Please try again.");
+      return;
+    }
+    const who = data as { student_id: string | null; manager: boolean };
+    const { data: s } = await supabase.auth.getSession();
+    const userId = s.session?.user.id;
+    if (userId) {
+      const previous = loadIdentity();
+      if (previous && previous.userId !== userId) clearPersonalData(); // a different person used this phone
+      saveIdentity({ userId, studentId: who.student_id, manager: who.manager });
+    }
+    if (who.student_id) router.replace(nextPage("/"));
+    else if (who.manager) router.replace(nextPage("/manager"));
+    else {
+      await supabase.auth.signOut().catch(() => {});
+      setStep("phone");
+      setMessage("Your number isn't on the hostel list yet. Please ask the mess office to add it.");
+    }
   }
 
   async function verify() {
     setBusy(true);
     setMessage(null);
-    const supabase = browserSupabase();
-    const { error } = await supabase.auth.verifyOtp({ phone: fullPhone, token: code.trim(), type: "sms" });
-    if (error) {
+    try {
+      const { error } = await browserSupabase().auth.verifyOtp({ phone: fullPhone, token: code.trim(), type: "sms" });
+      if (error) {
+        setMessage(
+          isAuthRetryableFetchError(error)
+            ? "No connection. Please check the internet and try again."
+            : "That code didn't work. It may be wrong or expired: ask for a new one.",
+        );
+        return;
+      }
+      await whereToGo();
+    } catch {
+      setMessage("No connection. Please check the internet and try again.");
+    } finally {
       setBusy(false);
-      setMessage("That code didn't work. It may have expired: ask for a new one.");
-      return;
     }
-    const { data: hostels } = await supabase.from("hostels").select("id, mess_manager_id");
-    const { data: studentId } = await supabase.rpc("claim_student");
-    setBusy(false);
-    if (studentId) {
-      router.replace("/");
-    } else if (hostels && hostels.length > 0) {
-      router.replace("/manager"); // a mess manager, not a student
-    } else {
-      await supabase.auth.signOut();
-      setMessage("Your number isn't on the hostel list yet. Please ask the mess office to add it.");
+  }
+
+  async function tryAgain() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await whereToGo();
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -67,8 +113,13 @@ export default function LoginPage() {
     <Shell title="Pashmina" subtitle="hostel mess, calmly" hideNav>
       <div className="card">
         <h2 style={{ marginTop: 0 }}>Log in</h2>
-        {step === "phone" ? (
-          <>
+        {step === "phone" && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              sendCode();
+            }}
+          >
             <label htmlFor="phone">Mobile number</label>
             <input
               id="phone"
@@ -78,13 +129,19 @@ export default function LoginPage() {
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
             />
-            <p className="note">We'll text you a one-time code. A new code every time you log in.</p>
-            <button onClick={sendCode} disabled={busy}>
+            <p className="note">We&apos;ll text you a one-time code. A new code every time you log in.</p>
+            <button type="submit" disabled={busy}>
               {busy ? "Sending…" : "Send code"}
             </button>
-          </>
-        ) : (
-          <>
+          </form>
+        )}
+        {step === "code" && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (code.length === 6) verify();
+            }}
+          >
             <label htmlFor="code">6-digit code sent to +91 {digits}</label>
             <input
               id="code"
@@ -93,18 +150,40 @@ export default function LoginPage() {
               maxLength={6}
               value={code}
               onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+              autoFocus
             />
             <div className="row" style={{ marginTop: 12 }}>
-              <button onClick={verify} disabled={busy || code.length !== 6}>
+              <button type="submit" disabled={busy || code.length !== 6}>
                 {busy ? "Checking…" : "Log in"}
               </button>
-              <button className="soft" onClick={sendCode} disabled={busy}>
+              <button type="button" className="soft" onClick={sendCode} disabled={busy}>
                 Send a new code
               </button>
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => {
+                  setStep("phone");
+                  setCode("");
+                  setMessage(null);
+                }}
+                disabled={busy}
+              >
+                Change number
+              </button>
             </div>
-          </>
+          </form>
         )}
-        {message && <p className="note">{message}</p>}
+        {step === "linked-check" && (
+          <button type="button" onClick={tryAgain} disabled={busy}>
+            {busy ? "Checking…" : "Try again"}
+          </button>
+        )}
+        {message && (
+          <p className="note" role="status">
+            {message}
+          </p>
+        )}
       </div>
     </Shell>
   );

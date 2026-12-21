@@ -1,8 +1,9 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import NotLinked from "@/components/NotLinked";
-import Shell, { Toast } from "@/components/Shell";
-import { useStudent } from "@/components/useStudent";
+import Shell, { StatusNote, Toast } from "@/components/Shell";
+import { apiFetch, NeedsLogin } from "@/components/session";
+import { istTime, useStudent } from "@/components/useStudent";
 import { rupees, threadSteps, type TxStatus } from "@/lib/rules/wallet";
 
 interface Tx {
@@ -13,6 +14,12 @@ interface Tx {
   created_at: string;
 }
 
+interface WalletView {
+  balance: number;
+  txs: Tx[];
+  savedAt: string;
+}
+
 interface RazorpayOptions {
   key: string;
   order_id: string;
@@ -20,6 +27,7 @@ interface RazorpayOptions {
   currency: string;
   name: string;
   description: string;
+  timeout: number;
   theme: { color: string };
   handler: (r: Record<string, string>) => void;
   modal: { ondismiss: () => void };
@@ -41,13 +49,16 @@ function loadCheckout(): Promise<boolean> {
   });
 }
 
+const viewKey = (studentId: string) => `pashmina-wallet:${studentId}`;
+
 // Wallet + Ledger Thread: every rupee shows plainly where it is.
 export default function WalletPage() {
-  const { supabase, session, studentId, ready } = useStudent();
-  const [balance, setBalance] = useState<number | null>(null);
-  const [txs, setTxs] = useState<Tx[]>([]);
+  const { supabase, studentId, ready, offline, problem, retry } = useStudent();
+  const [view, setView] = useState<WalletView | null>(null);
+  const [stale, setStale] = useState(false); // showing a saved copy, not live numbers
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [needsLogin, setNeedsLogin] = useState(false);
 
   const say = useCallback((t: string) => {
     setToast(t);
@@ -55,34 +66,70 @@ export default function WalletPage() {
   }, []);
 
   const refresh = useCallback(async () => {
-    if (!supabase) return;
-    const [{ data: w }, { data: t }] = await Promise.all([
+    if (!supabase || !studentId) return;
+    const [w, t] = await Promise.all([
       supabase.from("wallets").select("balance_paise").maybeSingle(),
-      supabase.from("wallet_transactions").select("id, amount_paise, kind, status, created_at").order("created_at", { ascending: false }).limit(30),
+      supabase
+        .from("wallet_transactions")
+        .select("id, amount_paise, kind, status, created_at")
+        .order("created_at", { ascending: false })
+        .limit(30),
     ]);
-    setBalance(w ? Number(w.balance_paise) : 0);
-    setTxs((t ?? []) as Tx[]);
-  }, [supabase]);
+    if (w.error || t.error) {
+      // Never show ₹0 just because the network failed: keep the last known numbers.
+      setStale(true);
+      setView((v) => {
+        if (v) return v;
+        try {
+          return JSON.parse(localStorage.getItem(viewKey(studentId)) ?? "null") as WalletView | null;
+        } catch {
+          return null;
+        }
+      });
+      return;
+    }
+    const next: WalletView = {
+      balance: w.data ? Number(w.data.balance_paise) : 0,
+      txs: (t.data ?? []) as Tx[],
+      savedAt: new Date().toISOString(),
+    };
+    setView(next);
+    setStale(false);
+    try {
+      localStorage.setItem(viewKey(studentId), JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }, [supabase, studentId]);
 
   const recheck = useCallback(
-    async (checkoutReturn?: Record<string, string>) => {
-      if (!session) return;
-      await fetch("/api/wallet/recheck", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" },
-        body: JSON.stringify(checkoutReturn ?? {}),
-      }).catch(() => {});
+    async (checkoutReturn?: Record<string, string>): Promise<boolean> => {
+      if (!supabase) return false;
+      let justPaid = false;
+      try {
+        const res = await apiFetch(supabase, "/api/wallet/recheck", {
+          method: "POST",
+          body: JSON.stringify(checkoutReturn ?? {}),
+        });
+        const body = (await res.json().catch(() => ({}))) as { justPaid?: boolean };
+        justPaid = !!body.justPaid;
+        setNeedsLogin(false);
+      } catch (e) {
+        if (e instanceof NeedsLogin) setNeedsLogin(true);
+      }
       await refresh();
+      return justPaid;
     },
-    [session, refresh],
+    [supabase, refresh],
   );
 
   useEffect(() => {
-    if (studentId) recheck();
-  }, [studentId, recheck]);
+    if (studentId && !offline) recheck();
+    else if (studentId) refresh();
+  }, [studentId, offline, recheck, refresh]);
 
   // While anything is pending, quietly re-check every 30 seconds.
-  const hasPending = txs.some((t) => t.status === "pending");
+  const hasPending = !!view?.txs.some((t) => t.status === "pending");
   useEffect(() => {
     if (!hasPending) return;
     const id = setInterval(() => recheck(), 30_000);
@@ -90,16 +137,15 @@ export default function WalletPage() {
   }, [hasPending, recheck]);
 
   async function topUp(amountPaise: number) {
-    if (!session) return;
+    if (!supabase) return;
     setBusy(true);
     try {
-      const res = await fetch("/api/wallet/topup", {
+      const res = await apiFetch(supabase, "/api/wallet/topup", {
         method: "POST",
-        headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ amountPaise }),
       });
-      const body = await res.json();
-      if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { message?: string; keyId?: string; orderId?: string; amountPaise?: number };
+      if (!res.ok || !body.orderId || !body.keyId) {
         say(body.message ?? "Couldn't start the top-up. No money was taken.");
         return;
       }
@@ -111,74 +157,97 @@ export default function WalletPage() {
       new window.Razorpay({
         key: body.keyId,
         order_id: body.orderId,
-        amount: body.amountPaise,
+        amount: body.amountPaise ?? amountPaise,
         currency: "INR",
         name: "Pashmina",
         description: "Mess wallet top-up",
+        timeout: 15 * 60, // the payment page closes itself after 15 minutes
         theme: { color: "#A23B2A" },
         handler: async (r) => {
-          say("Payment done. Updating your wallet…");
-          await recheck(r);
+          say("Payment received. Checking with the bank…");
+          const paid = await recheck(r);
+          say(paid ? "Added to your wallet." : "Payment received. Your wallet will update in a moment.");
         },
         modal: { ondismiss: () => refresh() },
       }).open();
-    } catch {
-      say("No connection. No money was taken.");
+    } catch (e) {
+      if (e instanceof NeedsLogin) setNeedsLogin(true);
+      else say("No connection. No money was taken.");
     } finally {
       setBusy(false);
     }
   }
 
+  if (ready && problem && !studentId) {
+    return (
+      <Shell title="Wallet" supabase={supabase}>
+        <StatusNote offline={offline} problem={problem} retry={retry} supabase={supabase} />
+      </Shell>
+    );
+  }
   if (ready && !studentId) {
     return (
       <Shell title="Wallet">
-        <NotLinked />
+        <NotLinked supabase={supabase} />
       </Shell>
     );
   }
 
   return (
-    <Shell title="Wallet" subtitle="the Ledger Thread">
+    <Shell title="Wallet" subtitle="the Ledger Thread" supabase={supabase}>
+      <StatusNote offline={offline} problem={null} />
+      {needsLogin && (
+        <p className="note bad">
+          Your login has expired. <a href="/login">Log in again</a> to top up or refresh payments.
+        </p>
+      )}
+      {stale && view && (
+        <p className="note bad">Can&apos;t reach the server. Showing your balance as of {istTime(view.savedAt)}.</p>
+      )}
       <div className="card">
         <div className="note">Balance</div>
-        <div className="balance">{balance === null ? "…" : rupees(balance)}</div>
+        <div className="balance">{view ? rupees(view.balance) : stale ? "–" : "…"}</div>
         <div className="row">
           {[20000, 50000, 100000].map((p) => (
-            <button key={p} className="saffron" disabled={busy} onClick={() => topUp(p)}>
+            <button key={p} type="button" className="saffron" disabled={busy || offline || stale} onClick={() => topUp(p)}>
               Add {rupees(p)}
             </button>
           ))}
         </div>
-        <p className="note">Payments open in Razorpay&apos;s own secure page (test mode). Pashmina never sees your card or bank details.</p>
+        <p className="note">
+          Payments open in Razorpay&apos;s own secure page (test mode). Pashmina never sees your card or bank details.
+        </p>
       </div>
 
       <h2>Ledger Thread</h2>
-      {txs.length === 0 && <p className="note">Nothing yet. Your top-ups and meal charges will appear here.</p>}
-      <div className="card">
-        <ul className="thread">
-          {txs.map((t) => (
-            <li key={t.id} className={t.status}>
-              <b>
-                {t.kind === "topup" ? "Top-up" : t.kind === "meal" ? "Meal" : "Refund"} {t.kind === "meal" ? "−" : "+"}
-                {rupees(t.amount_paise)}
-              </b>
-              <div className="note">{new Date(t.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}</div>
-              {t.kind === "topup" && (
-                <div className="steps">
-                  {threadSteps(t.status).map((s) => (
-                    <span key={s.label} className={`step ${s.done ? "done" : ""} ${s.bad ? "badstep" : ""}`}>
-                      {s.label}
-                    </span>
-                  ))}
-                </div>
-              )}
-              {t.status === "pending" && (
-                <div className="note">We&apos;re checking with the bank automatically. You don&apos;t need to pay again.</div>
-              )}
-            </li>
-          ))}
-        </ul>
-      </div>
+      {view && view.txs.length === 0 && <p className="note">Nothing yet. Your top-ups and meal charges will appear here.</p>}
+      {view && view.txs.length > 0 && (
+        <div className="card">
+          <ul className="thread">
+            {view.txs.map((t) => (
+              <li key={t.id} className={t.status}>
+                <b>
+                  {t.kind === "topup" ? "Top-up" : t.kind === "meal" ? "Meal" : "Refund"} {t.kind === "meal" ? "−" : "+"}
+                  {rupees(t.amount_paise)}
+                </b>
+                <div className="note">{new Date(t.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}</div>
+                {t.kind === "topup" && (
+                  <div className="steps">
+                    {threadSteps(t.status).map((s) => (
+                      <span key={s.label} className={`step ${s.done ? "done" : ""} ${s.bad ? "badstep" : ""}`}>
+                        {s.label}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {t.status === "pending" && (
+                  <div className="note">We&apos;re checking with the bank automatically. You don&apos;t need to pay again.</div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <Toast text={toast} />
     </Shell>
   );
