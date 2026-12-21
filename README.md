@@ -57,7 +57,8 @@ npm test
 2. **Supabase project:** on supabase.com make a new project (Mumbai region is
    closest). Keep the database password.
 3. **`.env.local`:** copy `.env.example` to `.env.local` and fill in the 4 Supabase
-   values (URL, publishable key, secret key, Session pooler connection string).
+   values (URL, publishable key, secret key, Session pooler connection string with
+   [YOUR-PASSWORD] left in it) and your database password on its own line.
    Make the Meal Pass keys with `npm run make-pass-keys` and paste both lines in.
    Put any long random text in `CRON_SECRET`. `.env.local` is git-ignored.
 4. **Database:** this creates the tables, loads the fake hostel and makes the demo

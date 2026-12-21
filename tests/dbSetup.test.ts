@@ -116,6 +116,19 @@ describe("npm run db:setup", () => {
     expect(r.out).toContain("drop schema public cascade");
   }, 120_000);
 
+  it("takes the password on its own line, special characters and all", async () => {
+    const saved = env;
+    const port = new URL(env.SUPABASE_DB_URL as string).port;
+    env = { ...env, SUPABASE_DB_URL: `postgresql://postgres:[YOUR-PASSWORD]@127.0.0.1:${port}/postgres`, SUPABASE_DB_PASSWORD: "p@ss#/w:rd?%" };
+    const r = await setup();
+    env = { ...saved, SUPABASE_DB_URL: `postgresql://postgres:[YOUR-PASSWORD]@127.0.0.1:${port}/postgres`, SUPABASE_DB_PASSWORD: "" };
+    const missing = await setup();
+    env = saved;
+    expect(r.out).toContain("Connected to the database");
+    expect(missing.ok).toBe(false);
+    expect(missing.out).toContain("SUPABASE_DB_PASSWORD");
+  }, 120_000);
+
   it("explains a missing setting instead of crashing", async () => {
     const saved = env;
     env = { ...env, SUPABASE_DB_URL: "" };

@@ -5,7 +5,8 @@
 //   2. loads the fake hostel from supabase/seed.sql (safe to run again),
 //   3. creates the demo mess manager login (phone 91 90000 00000) and makes it the
 //      manager of the fake hostel.
-// Needs in .env.local: SUPABASE_DB_URL, NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+// Needs in .env.local: SUPABASE_DB_URL, NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY,
+// and SUPABASE_DB_PASSWORD when SUPABASE_DB_URL still shows [YOUR-PASSWORD].
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
@@ -14,7 +15,26 @@ const DEMO_MANAGER_PHONE = "919000000000";
 const DEMO_STUDENT_PHONE = "919999000001";
 const HOSTEL_ID = "00000000-0000-4000-8000-000000000001";
 
-const dbUrl = process.env.SUPABASE_DB_URL;
+/**
+ * The connection string. If the password is given on its own line
+ * (SUPABASE_DB_PASSWORD), it is put into the address here, with special
+ * characters (@ # / ? :) encoded automatically.
+ */
+function buildDbUrl() {
+  const raw = process.env.SUPABASE_DB_URL?.trim();
+  const password = process.env.SUPABASE_DB_PASSWORD;
+  if (!raw) return null;
+  const hasPlaceholder = /\[YOUR[-_A-Z]*PASSWORD\]/i.test(raw);
+  if (!password) return hasPlaceholder ? "" : raw;
+  const u = new URL(raw.replace(/\[YOUR[-_A-Z]*PASSWORD\]/i, "x"));
+  u.password = encodeURIComponent(password);
+  return u.toString();
+}
+const dbUrl = buildDbUrl();
+if (dbUrl === "") {
+  console.error("SUPABASE_DB_URL still shows [YOUR-PASSWORD]: put your database password on the SUPABASE_DB_PASSWORD line in .env.local.");
+  process.exit(1);
+}
 const apiUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.replace(/\/+$/, "");
 const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const missing = [
@@ -151,7 +171,7 @@ main()
           "The direct one needs IPv6, which most home and hostel networks don't have.",
       );
     } else if (/password authentication failed/i.test(e.message)) {
-      console.error("Hint: check the database password inside SUPABASE_DB_URL. Special characters like @ # / must be URL-encoded.");
+      console.error("Hint: the database password is wrong. Check SUPABASE_DB_PASSWORD in .env.local (Supabase > Project Settings > Database lets you reset it).");
     }
     process.exitCode = 1;
   })
