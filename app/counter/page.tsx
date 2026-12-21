@@ -254,11 +254,18 @@ export default function CounterPage() {
     document.addEventListener("visibilitychange", onVisible);
     // Keep this page's code on the phone, so it opens with no internet next time.
     keepLoadedFilesOffline(() => setOfflineReady(true));
+    // A new app version took over: check again that THIS page is fully saved.
+    const onNewVersion = () => {
+      setOfflineReady(false);
+      keepLoadedFilesOffline(() => setOfflineReady(true));
+    };
+    navigator.serviceWorker?.addEventListener("controllerchange", onNewVersion);
     return () => {
       clearInterval(tick);
       window.removeEventListener("storage", onStorage);
       soundEvents.forEach((ev) => window.removeEventListener(ev, onGesture));
       document.removeEventListener("visibilitychange", onVisible);
+      navigator.serviceWorker?.removeEventListener("controllerchange", onNewVersion);
       lock?.release().catch(() => {});
     };
   }, [pullFromOtherTabs, persist]);

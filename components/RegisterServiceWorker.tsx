@@ -2,20 +2,24 @@
 import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 
-/** Ask the offline helper to keep the code files this page has loaded. */
+/**
+ * Ask the offline helper to keep the code files this page has loaded. onReady runs
+ * only when the helper of THIS app version confirms everything was saved.
+ */
 export function keepLoadedFilesOffline(onReady?: () => void) {
   if (!("serviceWorker" in navigator)) return;
   navigator.serviceWorker.ready
     .then((reg) => {
+      const worker = navigator.serviceWorker.controller ?? reg.active;
       const urls = performance
         .getEntriesByType("resource")
         .map((e) => e.name)
         .filter((u) => u.startsWith(`${location.origin}/_next/static/`));
       const channel = new MessageChannel();
       channel.port1.onmessage = (e) => {
-        if (e.data?.ok) onReady?.();
+        if (e.data?.ok && e.data?.build === process.env.PASHMINA_BUILD_ID) onReady?.();
       };
-      reg.active?.postMessage({ type: "cache-urls", urls: [...urls, location.origin + location.pathname] }, [channel.port2]);
+      worker?.postMessage({ type: "cache-urls", urls: [...urls, location.origin + location.pathname] }, [channel.port2]);
     })
     .catch(() => {});
 }

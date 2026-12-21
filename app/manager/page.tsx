@@ -39,18 +39,23 @@ export default function ManagerPage() {
     }
     client.auth
       .getSession()
-      .then(({ data }) => {
-        if (!data.session) router.replace("/login?next=/manager");
-        else setSupabase(client);
+      .then(({ data, error }) => {
+        // No signal + expired login: not a log-out. Show the page and keep trying.
+        if (data.session || error || !navigator.onLine) setSupabase(client);
+        else router.replace("/login?next=/manager");
       })
       .catch(() => setSetupProblem("Couldn't reach the login service. Check the internet and reload."));
   }, [router]);
 
   const refresh = useCallback(async () => {
     if (!supabase) return;
-    const { data: s } = await supabase.auth.getSession();
+    const { data: s, error: sessionError } = await supabase.auth.getSession();
     const userId = s.session?.user.id;
     if (!userId) {
+      if (sessionError || !navigator.onLine) {
+        setRefreshProblem("Couldn't refresh (no connection). Will try again in 30 seconds.");
+        return; // keep the numbers we already have
+      }
       router.replace("/login?next=/manager");
       return;
     }
@@ -76,21 +81,27 @@ export default function ManagerPage() {
       setRefreshProblem("Couldn't refresh. Will try again in 30 seconds.");
       return;
     }
+    let failed = false;
     const withCounts = await Promise.all(
       (meals ?? []).map(async (m) => {
-        const [{ data }, { data: served }] = await Promise.all([
+        const [head, served] = await Promise.all([
           supabase.rpc("meal_headcount", { p_meal_id: m.id }),
           supabase.rpc("meal_served_count", { p_meal_id: m.id }),
         ]);
-        const c = (data as { booked: number; skipped: number }[] | null)?.[0];
+        if (head.error || served.error) failed = true;
+        const c = (head.data as { booked: number; skipped: number }[] | null)?.[0];
         return {
           ...m,
           booked: c?.booked ?? null,
           skipped: c?.skipped ?? null,
-          served: typeof served === "number" ? served : null,
+          served: typeof served.data === "number" ? served.data : null,
         } as Row;
       }),
     );
+    if (failed) {
+      setRefreshProblem("Couldn't refresh. Will try again in 30 seconds.");
+      return; // keep the numbers we already have
+    }
     setRows(withCounts);
     setRefreshProblem(null);
     setLastUpdate(new Date().toISOString());

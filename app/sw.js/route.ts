@@ -21,13 +21,34 @@ function okToSave(res) {
   return res && res.ok && res.type === "basic";
 }
 
+// Save every page AND all the code files it needs. If anything fails, the install
+// fails and the previous version (with its complete saved copies) stays in charge,
+// so an update can never leave a half-saved counter behind.
+const ASSET_RE = /(?:\/_next\/)?static\/(?:chunks|css|media)\/[^"'\\\s)<>]+/g;
+async function precacheEverything() {
+  const c = await caches.open(CACHE);
+  for (const page of SHELL) {
+    const res = await fetch(page, { cache: "no-store" });
+    if (!okToSave(res)) throw new Error("could not save " + page);
+    if ((res.headers.get("content-type") || "").includes("text/html")) {
+      const html = await res.clone().text();
+      const assets = new Set();
+      for (const m of html.matchAll(ASSET_RE)) assets.add("/_next/" + m[0].replace(/^\/_next\//, ""));
+      await Promise.all(
+        [...assets].map(async (a) => {
+          if (await c.match(a)) return;
+          const r = await fetch(a);
+          if (!okToSave(r)) throw new Error("could not save " + a);
+          await c.put(a, r);
+        }),
+      );
+    }
+    await c.put(page, res);
+  }
+}
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches
-      .open(CACHE)
-      .then((c) => Promise.all(SHELL.map((u) => c.add(u).catch(() => {}))))
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil(precacheEverything().then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (event) => {
@@ -70,7 +91,7 @@ self.addEventListener("message", (event) => {
       .then((c) => Promise.all(urls.map((u) => save(c, u))))
       .then((done) => {
         const saved = done.filter(Boolean).length;
-        if (event.ports[0]) event.ports[0].postMessage({ ok: saved === urls.length, saved, total: urls.length });
+        if (event.ports[0]) event.ports[0].postMessage({ ok: saved === urls.length, saved, total: urls.length, build: "__BUILD__" });
       }),
   );
 });
@@ -120,7 +141,7 @@ self.addEventListener("fetch", (event) => {
 `;
 
 export function GET() {
-  const body = SCRIPT.replace("__BUILD__", process.env.PASHMINA_BUILD_ID ?? "dev");
+  const body = SCRIPT.replaceAll("__BUILD__", process.env.PASHMINA_BUILD_ID ?? "dev");
   return new Response(body, {
     headers: {
       "Content-Type": "application/javascript; charset=utf-8",
