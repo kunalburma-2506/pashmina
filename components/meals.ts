@@ -16,14 +16,25 @@ export interface MealWithStatus extends MealRow {
   status: BookingStatus;
 }
 
-const CACHE_KEY = "pashmina-meals";
+const cacheKey = (studentId: string, from: string, to: string) => `pashmina-meals:${studentId}:${from}:${to}`;
+
+function readCache(studentId: string, from: string, to: string): MealWithStatus[] | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(cacheKey(studentId, from, to)) ?? "null");
+    return Array.isArray(v) ? (v as MealWithStatus[]) : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
- * Loads meals between two dates plus my booking for each.
- * Saves a copy on the phone so the menu still shows when offline.
+ * Loads meals between two dates plus this student's booking for each.
+ * Saves a copy on the phone (per student) so the menu still shows offline.
+ * `offline: true` means the list came from that saved copy (or is empty).
  */
 export async function loadMeals(
   supabase: SupabaseClient,
+  studentId: string,
   from: string,
   to: string,
 ): Promise<{ meals: MealWithStatus[]; offline: boolean }> {
@@ -42,12 +53,26 @@ export async function loadMeals(
     if (bErr) throw bErr;
     const statusOf = new Map((bookings ?? []).map((b) => [b.meal_id as string, b.status as BookingStatus]));
     // Booking rule 1: no row means booked.
-    const result = (meals as MealRow[]).map((m) => ({ ...m, status: statusOf.get(m.id) ?? "booked" }));
-    localStorage.setItem(`${CACHE_KEY}:${from}:${to}`, JSON.stringify(result));
+    const result = ((meals ?? []) as MealRow[]).map((m) => ({ ...m, status: statusOf.get(m.id) ?? "booked" }));
+    try {
+      localStorage.setItem(cacheKey(studentId, from, to), JSON.stringify(result));
+    } catch {
+      // storage full: fine, we just can't show it offline later
+    }
     return { meals: result, offline: false };
   } catch {
-    const cached = localStorage.getItem(`${CACHE_KEY}:${from}:${to}`);
-    return { meals: cached ? (JSON.parse(cached) as MealWithStatus[]) : [], offline: true };
+    return { meals: readCache(studentId, from, to) ?? [], offline: true };
+  }
+}
+
+/** Update one meal in the saved copy (after a skip/undo), so offline views stay right. */
+export function updateCachedStatus(studentId: string, from: string, to: string, mealId: string, status: BookingStatus) {
+  const cached = readCache(studentId, from, to);
+  if (!cached) return;
+  try {
+    localStorage.setItem(cacheKey(studentId, from, to), JSON.stringify(cached.map((m) => (m.id === mealId ? { ...m, status } : m))));
+  } catch {
+    // ignore
   }
 }
 
@@ -56,5 +81,5 @@ export function isOpen(meal: { cutoff_at: string; closed: boolean }, now = Date.
 }
 
 export function menuText(meal: MealRow): string {
-  return meal.menu_items.map((i) => i.name).join(", ") || "Menu coming soon";
+  return meal.menu_items?.map((i) => i.name).join(", ") || "Menu coming soon";
 }
