@@ -86,6 +86,14 @@ beforeAll(async () => {
     update hostels set mess_manager_id = '${MANAGER_USER}' where id = '${HOSTEL}';
     insert into hostels (id, name) values ('${OTHER_HOSTEL}', 'Deodar House (fake)');
     -- One meal whose cutoff is still ahead, one already past, one in another hostel.
+    -- The seed never creates meals whose cutoff has passed, so make sure all 4 of
+    -- today's meals exist for these tests (then set their cutoffs below).
+    insert into meals (hostel_id, date, type, cutoff_at, price_paise)
+      select '${HOSTEL}', (now() at time zone 'Asia/Kolkata')::date, t::meal_type, now(),
+             case t when 'breakfast' then 4000 when 'snacks' then 2500 else 7000 end
+      from unnest(array['breakfast','lunch','snacks','dinner']) as t
+      on conflict (hostel_id, date, type) do nothing;
+    update meals set cutoff_at = now() + interval '1 hour' where hostel_id = '${HOSTEL}' and date = (now() at time zone 'Asia/Kolkata')::date and type in ('lunch', 'snacks');
     update meals set cutoff_at = now() + interval '1 hour' where hostel_id = '${HOSTEL}' and date = (now() at time zone 'Asia/Kolkata')::date and type = 'dinner';
     update meals set cutoff_at = now() - interval '1 hour' where hostel_id = '${HOSTEL}' and date = (now() at time zone 'Asia/Kolkata')::date and type = 'breakfast';
     update meals set cutoff_at = now() + interval '1 day' where hostel_id = '${HOSTEL}' and date > (now() at time zone 'Asia/Kolkata')::date;
@@ -95,11 +103,15 @@ beforeAll(async () => {
 }, 60_000);
 
 describe("seed data", () => {
-  it("has 2,000 fake students, 7 days of 4 meals, and a menu", async () => {
+  it("has 2,000 fake students, the next 6 days of 4 meals, and a menu", async () => {
     await asAdmin();
     expect((await one<{ n: number }>("select count(*)::int as n from students")).n).toBe(2000);
-    expect((await one<{ n: number }>(`select count(*)::int as n from meals where hostel_id = '${HOSTEL}'`)).n).toBe(28);
-    expect((await one<{ n: number }>("select count(*)::int as n from menu_items")).n).toBeGreaterThanOrEqual(28);
+    expect(
+      (await one<{ n: number }>(
+        `select count(*)::int as n from meals where hostel_id = '${HOSTEL}' and date between (now() at time zone 'Asia/Kolkata')::date + 1 and (now() at time zone 'Asia/Kolkata')::date + 6`,
+      )).n,
+    ).toBe(24);
+    expect((await one<{ n: number }>("select count(*)::int as n from menu_items")).n).toBeGreaterThanOrEqual(24);
   });
 });
 
@@ -544,7 +556,7 @@ describe("audit fixes: access, phones, wallets, meals, whoami", () => {
     expect(again.n).toBe(0);
     await asAdmin();
     const menu = await one<{ n: number }>(
-      "select count(*)::int as n from meals m where m.hostel_id = $1 and not exists (select 1 from menu_items i where i.meal_id = m.id) and m.date >= (now() at time zone 'Asia/Kolkata')::date",
+      "select count(*)::int as n from meals m where m.hostel_id = $1 and not exists (select 1 from menu_items i where i.meal_id = m.id) and m.date > (now() at time zone 'Asia/Kolkata')::date",
       [HOSTEL],
     );
     expect(menu.n).toBe(0);
@@ -569,5 +581,30 @@ describe("audit fixes: access, phones, wallets, meals, whoami", () => {
     await asAdmin();
     const w = await one<{ b: number }>("select balance_paise::int as b from wallets where student_id = $1", [student]);
     expect(w.b).toBe(-2500);
+  });
+});
+
+
+describe("round 2: meals are never created after their cutoff", () => {
+  it("a hostel added in the middle of the day gets no past meals and is charged nothing", async () => {
+    await asAdmin();
+    const hostel = (await one<{ id: string }>("insert into hostels (name) values ('Midday House (fake)') returning id")).id;
+    await db.query(
+      "insert into students (name, phone, hostel_id) values ('Mid One', '9822222201', $1), ('Mid Two', '9822222202', $1)",
+      [hostel],
+    );
+    await db.query("update wallets set balance_paise = 100000 where student_id in (select id from students where hostel_id = $1)", [hostel]);
+    await asUser(null, "service_role");
+    await db.query("select ensure_meals($1, 7)", [hostel]);
+    await asAdmin();
+    const past = await one<{ n: number }>("select count(*)::int as n from meals where hostel_id = $1 and cutoff_at <= now()", [hostel]);
+    expect(past.n).toBe(0);
+    // What the cron does next: close every meal whose cutoff has passed.
+    const due = (await db.query<{ id: string }>("select id from meals where hostel_id = $1 and not closed and cutoff_at <= now()", [hostel])).rows;
+    await asUser(null, "service_role");
+    for (const m of due) await db.query("select close_meal($1)", [m.id]);
+    await asAdmin();
+    const balances = (await db.query<{ b: number }>("select balance_paise::int as b from wallets w join students s on s.id = w.student_id where s.hostel_id = $1", [hostel])).rows;
+    expect(balances.map((r) => r.b)).toEqual([100000, 100000]);
   });
 });

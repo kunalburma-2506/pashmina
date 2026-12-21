@@ -29,12 +29,15 @@ if (missing.length) {
   process.exit(1);
 }
 
-const client = new pg.Client({ connectionString: dbUrl, ssl: { rejectUnauthorized: false } });
+// Supabase needs SSL; a local test database (localhost) does not.
+const isLocal = /@(localhost|127\.0\.0\.1)[:/]/.test(dbUrl);
+const client = new pg.Client({ connectionString: dbUrl, ssl: isLocal ? false : { rejectUnauthorized: false } });
 
 // If a database was set up by hand (SQL editor) before this script, recognise what
 // is already there instead of failing on "already exists".
+// Each check looks for something only the CURRENT version of that file creates.
 const ALREADY_THERE = {
-  "0001_init.sql": "select to_regclass('public.hostels') is not null as done",
+  "0001_init.sql": "select to_regprocedure('public.ensure_meals(uuid,integer)') is not null as done",
   "0002_counter.sql": "select to_regprocedure('public.record_meal_passes(jsonb,text,uuid)') is not null as done",
 };
 
@@ -66,6 +69,19 @@ async function main() {
     if (done.rowCount) {
       console.log(`  ✓ ${file} (already done)`);
       continue;
+    }
+    if (file === "0001_init.sql") {
+      const old = await client.query(
+        "select to_regclass('public.hostels') is not null and to_regprocedure('public.ensure_meals(uuid,integer)') is null as old",
+      );
+      if (old.rows[0]?.old) {
+        throw new Error(
+          "This database was made with an older Pashmina version, which can't be upgraded in place.\n" +
+            "It only holds fake data, so the simplest fix is a fresh start: in Supabase > SQL editor run\n" +
+            "  drop schema public cascade; create schema public; grant usage on schema public to anon, authenticated, service_role;\n" +
+            "then run npm run db:setup again.",
+        );
+      }
     }
     if (ALREADY_THERE[file] && (await client.query(ALREADY_THERE[file])).rows[0]?.done) {
       await client.query("insert into public._pashmina_migrations (name) values ($1)", [file]);
@@ -102,8 +118,17 @@ async function main() {
     if (!created.ok) throw new Error(`Couldn't create the manager login (${created.status}): ${JSON.stringify(created.body)}`);
     managerId = created.body.id;
   }
-  await client.query("update public.hostels set mess_manager_id = $1 where id = $2", [managerId, HOSTEL_ID]);
-  console.log(`  ✓ demo manager login ready (phone +91 ${DEMO_MANAGER_PHONE.slice(2)})`);
+  // Only if the fake hostel has no manager yet: never replace one you set yourself.
+  const assigned = await client.query(
+    "update public.hostels set mess_manager_id = $1 where id = $2 and mess_manager_id is null returning id",
+    [managerId, HOSTEL_ID],
+  );
+  const current = await client.query("select mess_manager_id from public.hostels where id = $1", [HOSTEL_ID]);
+  if (assigned.rowCount || current.rows[0]?.mess_manager_id === managerId) {
+    console.log(`  ✓ demo manager login ready (phone +91 ${DEMO_MANAGER_PHONE.slice(2)})`);
+  } else {
+    console.log("  ✓ the fake hostel already has a manager you chose; left unchanged");
+  }
 
   console.log(`
 Done! Now turn on phone login with free test numbers (no SMS is sent):

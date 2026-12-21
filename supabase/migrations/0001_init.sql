@@ -419,7 +419,9 @@ end;
 $$;
 
 -- The coming days' meals (and a simple rotating menu) for a hostel. Safe to run
--- again: existing meals are left alone. The cron job runs it daily so meals never
+-- again: existing meals are left alone, and meals whose cutoff has passed are
+-- never created. To cancel a meal, set its price to 0 (deleting it would let this
+-- function create it again). The cron job runs it daily so meals never
 -- run out. Cutoffs are in India time; ask the mess manager for the real ones.
 create function public.ensure_meals(p_hostel_id uuid, p_days integer default 7) returns integer
 language plpgsql security definer set search_path = public as $$
@@ -441,6 +443,9 @@ begin
       ('snacks',    interval '15 hours', 2500),            -- 3:00 pm
       ('dinner',    interval '18 hours', 7000)             -- 6:00 pm
     ) as t(type, cutoff_offset, price_paise)
+    -- Never create a meal whose cutoff has already passed: nobody could skip it, and
+    -- the cutoff charge would bill everyone for it straight away.
+    where ((d::date + t.cutoff_offset) at time zone 'Asia/Kolkata') > now()
     on conflict (hostel_id, date, type) do nothing
     returning id, date, type
   ), menu as (
