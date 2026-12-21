@@ -88,7 +88,9 @@ export function applySyncResults(state: CounterState, results: SyncResult[]): Co
   const used = { ...state.used };
   for (const r of results) {
     const key = keyOf(r.meal_id, r.student_id);
-    if (used[key]) used[key] = { ...used[key], synced: true, note: r.result };
+    // Once the server has it, the long signed text is no longer needed: drop it so
+    // the phone's storage doesn't fill up in a busy hostel.
+    if (used[key]) used[key] = { ...used[key], synced: true, note: r.result, token: "" };
   }
   return { ...state, used };
 }

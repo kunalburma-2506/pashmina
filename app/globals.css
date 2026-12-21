@@ -210,3 +210,5 @@ body:has(.counter) { background: var(--walnut); }
   font-weight: 600; text-decoration: underline; text-underline-offset: 3px;
 }
 .loom th.day { text-align: left; font-weight: 600; font-size: 14px; white-space: nowrap; color: var(--walnut); text-transform: none; }
+.count-box { text-align: center; min-width: 72px; }
+.count-label { font-size: 13px; color: var(--walnut-soft); }

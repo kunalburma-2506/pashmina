@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import QrScanner from "@/components/QrScanner";
+import { keepLoadedFilesOffline } from "@/components/RegisterServiceWorker";
 import { istDate, istTime } from "@/components/useStudent";
 import {
   applySyncResults,
@@ -115,24 +116,6 @@ function beep(ok: boolean) {
   }
 }
 
-/** Ask the offline helper (service worker) to keep this page's code files. */
-function keepPageOffline(onReady: () => void) {
-  if (!("serviceWorker" in navigator)) return;
-  navigator.serviceWorker.ready
-    .then((reg) => {
-      const urls = performance
-        .getEntriesByType("resource")
-        .map((e) => e.name)
-        .filter((u) => u.startsWith(`${location.origin}/_next/static/`));
-      const channel = new MessageChannel();
-      channel.port1.onmessage = (e) => {
-        if (e.data?.ok) onReady();
-      };
-      reg.active?.postMessage({ type: "cache-urls", urls: [...urls, location.href] }, [channel.port2]);
-    })
-    .catch(() => {});
-}
-
 export default function CounterPage() {
   const router = useRouter();
   const [supabase, setSupabase] = useState<SupabaseClient | null>(null);
@@ -216,7 +199,7 @@ export default function CounterPage() {
     if (!supabase || !navigator.onLine) return;
     const { data } = await supabase.auth.getSession();
     if (!data.session) {
-      if (!loadConfig()) router.replace("/login");
+      if (!loadConfig()) router.replace("/login?next=/counter");
       else setNeedsLogin(true);
       return;
     }
@@ -240,7 +223,18 @@ export default function CounterPage() {
   // 3. Small things that keep a long-running counter healthy.
   useEffect(() => {
     // Re-draw every minute, so after midnight the counter moves to the new day's meals.
-    const tick = setInterval(() => setTick((t) => t + 1), 60_000);
+    const tick = setInterval(() => {
+      setTick((t) => t + 1);
+      // Forget old, already-sent passes so storage stays small on an always-on counter.
+      if (stateRef.current) {
+        const pruned = prune(stateRef.current, istDate(-1));
+        if (Object.keys(pruned.used).length !== Object.keys(stateRef.current.used).length) {
+          stateRef.current = pruned;
+          persist(pruned);
+          setState(pruned);
+        }
+      }
+    }, 60_000);
     // Other tabs of this counter.
     const onStorage = (e: StorageEvent) => e.key === STATE_KEY && pullFromOtherTabs();
     window.addEventListener("storage", onStorage);
@@ -259,7 +253,7 @@ export default function CounterPage() {
     const onVisible = () => document.visibilityState === "visible" && grab();
     document.addEventListener("visibilitychange", onVisible);
     // Keep this page's code on the phone, so it opens with no internet next time.
-    keepPageOffline(() => setOfflineReady(true));
+    keepLoadedFilesOffline(() => setOfflineReady(true));
     return () => {
       clearInterval(tick);
       window.removeEventListener("storage", onStorage);
@@ -267,7 +261,7 @@ export default function CounterPage() {
       document.removeEventListener("visibilitychange", onVisible);
       lock?.release().catch(() => {});
     };
-  }, [pullFromOtherTabs]);
+  }, [pullFromOtherTabs, persist]);
 
   // 4. Send accepted passes to the server.
   const sync = useCallback(async () => {
@@ -285,6 +279,7 @@ export default function CounterPage() {
       const res = await fetch("/api/counter/sync", {
         method: "POST",
         headers: { Authorization: `Bearer ${data.session.access_token}`, "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(15_000), // a hung request must not block later syncs
         body: JSON.stringify({
           counterId: stateRef.current.counterId,
           passes: batch.map((e) => ({ mealId: e.mealId, studentId: e.studentId, token: e.token, usedAt: e.usedAt })),
@@ -331,6 +326,11 @@ export default function CounterPage() {
 
   const meals = todaysMeals(config);
   const meal = meals.find((m) => m.id === mealId) ?? null;
+
+  // A different meal: a QR still held up should be checked again, not ignored.
+  useEffect(() => {
+    lastCodeRef.current = null;
+  }, [mealId]);
 
   // After midnight the chosen meal belongs to yesterday: move to today's meal.
   useEffect(() => {
@@ -490,7 +490,7 @@ export default function CounterPage() {
 
       {needsLogin && (
         <p className="counter-warn">
-          Logged out. Passes are still checked here and kept safe. <Link href="/login">Log in as the mess manager</Link> to send them.
+          Logged out. Passes are still checked here and kept safe. <Link href="/login?next=/counter">Log in as the mess manager</Link> to send them.
         </p>
       )}
       {storageProblem && (
@@ -519,6 +519,20 @@ export default function CounterPage() {
             </div>
             <div className="verdict-title">{shown.title}</div>
             <div className="verdict-detail">{shown.detail}</div>
+            {!verdict.ok && verdict.problem === "other_meal" && meals.some((m) => m.id === verdict.payload?.m) && (
+              <button
+                type="button"
+                className="saffron"
+                style={{ marginTop: 14 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMealId(verdict.payload!.m);
+                  setVerdict(null);
+                }}
+              >
+                Serve {verdict.payload?.t} now
+              </button>
+            )}
           </div>
         )}
       </div>

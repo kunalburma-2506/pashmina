@@ -124,3 +124,12 @@ describe("two tabs of the same counter (mergeStates)", () => {
     expect(flagged(s, "lunch-21")).toHaveLength(1);
   });
 });
+
+describe("counter storage stays small", () => {
+  it("drops the long pass text once the server has it", () => {
+    let s = recordUse(emptyState("c1"), pass("asha"), "a-long-signed-token", t0);
+    s = applySyncResults(s, [{ meal_id: "lunch-21", student_id: "asha", result: "recorded" }]);
+    expect(s.used["lunch-21:asha"].token).toBe("");
+    expect(usedAtLookup(s)("lunch-21", "asha")).toBe(t0.toISOString()); // still refused a second time
+  });
+});
