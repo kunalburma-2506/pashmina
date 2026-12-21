@@ -13,8 +13,12 @@ export interface StudentState {
   offline: boolean;
   /** a plain-words problem (server not reachable, not set up); pages show it with Retry */
   problem: string | null;
+  /** goes up after every successful online check: pages reload their data on change */
+  checked: number;
   retry: () => void;
 }
+
+const SESSION_WAIT_MS = 4000;
 
 /**
  * Who is using the app?
@@ -34,12 +38,13 @@ export function useStudent(): StudentState {
     ready: false,
     offline: false,
     problem: null,
+    checked: 0,
   });
 
   useEffect(() => {
     let cancelled = false;
-    const set = (s: Omit<StudentState, "retry">) => {
-      if (!cancelled) setState(s);
+    const set = (s: Omit<StudentState, "retry" | "checked">, ok = false) => {
+      if (!cancelled) setState((prev) => ({ ...s, checked: ok ? prev.checked + 1 : prev.checked }));
     };
     (async () => {
       let supabase: SupabaseClient;
@@ -50,15 +55,30 @@ export function useStudent(): StudentState {
         return;
       }
       const cached = loadIdentity();
-      const goOffline = (problem: string | null) =>
-        cached?.studentId
-          ? set({ supabase, studentId: cached.studentId, ready: true, offline: true, problem: null })
-          : set({ supabase, studentId: null, ready: true, offline: true, problem });
+      const goOffline = (problem: string | null) => {
+        if (cached?.studentId) {
+          set({ supabase, studentId: cached.studentId, ready: true, offline: true, problem: null });
+        } else if (cached?.manager) {
+          router.replace("/counter"); // the counter is the screen built to work offline
+        } else {
+          set({ supabase, studentId: null, ready: true, offline: true, problem });
+        }
+      };
 
       let session = null;
       let sessionError: unknown = null;
+      // With no signal and an expired login, Supabase keeps retrying for ~25 s. A phone
+      // that knows who you are shouldn't make you wait: carry on with what's saved.
+      const timedOut = Symbol("timeout");
       try {
-        const res = await supabase.auth.getSession();
+        const res = await Promise.race([
+          supabase.auth.getSession(),
+          ...(cached ? [new Promise<typeof timedOut>((r) => setTimeout(() => r(timedOut), SESSION_WAIT_MS))] : []),
+        ]);
+        if (res === timedOut) {
+          goOffline("Can't reach the server right now.");
+          return;
+        }
         session = res.data.session;
         sessionError = res.error;
       } catch (e) {
@@ -91,19 +111,27 @@ export function useStudent(): StudentState {
         router.replace("/manager");
         return;
       }
-      set({ supabase, studentId: who.student_id, ready: true, offline: false, problem: null });
+      set({ supabase, studentId: who.student_id, ready: true, offline: false, problem: null }, true);
     })();
     return () => {
       cancelled = true;
     };
   }, [router, attempt]);
 
-  // Coming back online after starting offline: check again.
+  // While offline (or the server is unreachable): check again when the connection
+  // returns, when the app comes back to the front, and every 30 seconds.
   useEffect(() => {
-    if (!state.offline) return;
+    if (!state.offline && !state.problem) return;
+    const onVisible = () => document.visibilityState === "visible" && retry();
     window.addEventListener("online", retry);
-    return () => window.removeEventListener("online", retry);
-  }, [state.offline, retry]);
+    document.addEventListener("visibilitychange", onVisible);
+    const id = setInterval(() => navigator.onLine && retry(), 30_000);
+    return () => {
+      window.removeEventListener("online", retry);
+      document.removeEventListener("visibilitychange", onVisible);
+      clearInterval(id);
+    };
+  }, [state.offline, state.problem, retry]);
 
   return { ...state, retry };
 }

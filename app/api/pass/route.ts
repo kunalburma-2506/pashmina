@@ -2,7 +2,7 @@
 // The phone saves it so it still shows at the counter with no signal.
 import { signPass } from "@/lib/mealPass";
 import { pemFromEnv, SETUP_PROBLEM } from "@/lib/server/env";
-import { fail, studentFromRequest } from "@/lib/supabase/server";
+import { fail, studentFromRequest, routeError } from "@/lib/supabase/server";
 
 export async function GET(req: Request) {
   try {
@@ -35,7 +35,7 @@ export async function GET(req: Request) {
 
     const payload = { s: who.student.id, m: meal.id, h: meal.hostel_id, d: meal.date, t: meal.type };
     return Response.json({ ok: true, token: signPass(payload, key), payload });
-  } catch {
-    return fail(500, SETUP_PROBLEM);
+  } catch (e) {
+    return routeError(e, SETUP_PROBLEM);
   }
 }

@@ -16,20 +16,36 @@ export interface MealWithStatus extends MealRow {
   status: BookingStatus;
 }
 
-const cacheKey = (studentId: string, from: string, to: string) => `pashmina-meals:${studentId}:${from}:${to}`;
+// ONE saved copy per student (meal id -> meal), shared by Today, Loom and Pass,
+// so a skip made on one screen is right on the others too when offline.
+const cacheKey = (studentId: string) => `pashmina-meals:${studentId}`;
 
-function readCache(studentId: string, from: string, to: string): MealWithStatus[] | null {
+function readCache(studentId: string): Record<string, MealWithStatus> {
   try {
-    const v = JSON.parse(localStorage.getItem(cacheKey(studentId, from, to)) ?? "null");
-    return Array.isArray(v) ? (v as MealWithStatus[]) : null;
+    const v = JSON.parse(localStorage.getItem(cacheKey(studentId)) ?? "null");
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, MealWithStatus>) : {};
   } catch {
-    return null;
+    return {};
   }
+}
+
+function writeCache(studentId: string, map: Record<string, MealWithStatus>) {
+  try {
+    localStorage.setItem(cacheKey(studentId), JSON.stringify(map));
+  } catch {
+    // storage full: fine, we just can't show it offline later
+  }
+}
+
+function inRange(map: Record<string, MealWithStatus>, from: string, to: string): MealWithStatus[] {
+  return Object.values(map)
+    .filter((m) => m.date >= from && m.date <= to)
+    .sort((a, b) => a.cutoff_at.localeCompare(b.cutoff_at));
 }
 
 /**
  * Loads meals between two dates plus this student's booking for each.
- * Saves a copy on the phone (per student) so the menu still shows offline.
+ * Saves them on the phone so the menu still shows offline.
  * `offline: true` means the list came from that saved copy (or is empty).
  */
 export async function loadMeals(
@@ -54,26 +70,26 @@ export async function loadMeals(
     const statusOf = new Map((bookings ?? []).map((b) => [b.meal_id as string, b.status as BookingStatus]));
     // Booking rule 1: no row means booked.
     const result = ((meals ?? []) as MealRow[]).map((m) => ({ ...m, status: statusOf.get(m.id) ?? "booked" }));
-    try {
-      localStorage.setItem(cacheKey(studentId, from, to), JSON.stringify(result));
-    } catch {
-      // storage full: fine, we just can't show it offline later
+    // Save: replace this date range, keep other dates, forget anything before yesterday.
+    const map = readCache(studentId);
+    const yesterday = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date(Date.now() - 86_400_000));
+    for (const [id, m] of Object.entries(map)) {
+      if ((m.date >= from && m.date <= to) || m.date < yesterday) delete map[id];
     }
+    for (const m of result) map[m.id] = m;
+    writeCache(studentId, map);
     return { meals: result, offline: false };
   } catch {
-    return { meals: readCache(studentId, from, to) ?? [], offline: true };
+    return { meals: inRange(readCache(studentId), from, to), offline: true };
   }
 }
 
 /** Update one meal in the saved copy (after a skip/undo), so offline views stay right. */
-export function updateCachedStatus(studentId: string, from: string, to: string, mealId: string, status: BookingStatus) {
-  const cached = readCache(studentId, from, to);
-  if (!cached) return;
-  try {
-    localStorage.setItem(cacheKey(studentId, from, to), JSON.stringify(cached.map((m) => (m.id === mealId ? { ...m, status } : m))));
-  } catch {
-    // ignore
-  }
+export function updateCachedStatus(studentId: string, mealId: string, status: BookingStatus) {
+  const map = readCache(studentId);
+  if (!map[mealId]) return;
+  map[mealId] = { ...map[mealId], status };
+  writeCache(studentId, map);
 }
 
 export function isOpen(meal: { cutoff_at: string; closed: boolean }, now = Date.now()): boolean {

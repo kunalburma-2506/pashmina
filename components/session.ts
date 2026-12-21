@@ -67,16 +67,28 @@ export async function apiFetch(supabase: SupabaseClient, url: string, init: Requ
   return res;
 }
 
-/** Log out on this phone and forget the person's saved data. */
+/** Log out on this phone and forget the person's saved data. Works offline too. */
 export async function logout(supabase: SupabaseClient | null) {
+  // signOut() does not throw when offline: it returns an error and may keep the
+  // session. So: try the full log-out, and if it reports an error, at least forget
+  // the login on this phone.
   try {
-    await supabase?.auth.signOut();
+    const { error } = (await supabase?.auth.signOut()) ?? { error: null };
+    if (error) await supabase?.auth.signOut({ scope: "local" });
   } catch {
     try {
-      await supabase?.auth.signOut({ scope: "local" }); // offline: at least forget it here
+      await supabase?.auth.signOut({ scope: "local" });
     } catch {
       // ignore
     }
+  }
+  // Last safety net: remove Supabase's saved login from this browser.
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith("sb-") && key.includes("auth-token")) localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore
   }
   clearPersonalData();
   window.location.href = "/login";

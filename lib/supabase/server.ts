@@ -32,8 +32,28 @@ export async function studentFromRequest(
   const client = userClientFromRequest(req);
   if (!client) return null;
   const { data, error } = await client.from("students").select("id, hostel_id, name, active").maybeSingle();
-  if (error || !data) return null;
+  if (error) {
+    // A bad or expired login really is "please log in again" (401). Anything else
+    // (database busy, network, timeout) is the SERVER's problem, not the student's.
+    if (isLoginError(error)) return null;
+    throw new ServerUnavailable(error.message);
+  }
+  if (!data) return null;
   return { client, student: data as StudentRow };
+}
+
+/** The database couldn't be reached or failed; not the caller's fault. */
+export class ServerUnavailable extends Error {}
+
+function isLoginError(error: { code?: string; message?: string }): boolean {
+  const code = error.code ?? "";
+  return code === "PGRST301" || code === "PGRST302" || code === "PGRST303" || /jwt|token/i.test(error.message ?? "");
+}
+
+/** Turn an unexpected error in a route into a plain-words answer. */
+export function routeError(e: unknown, setupMessage: string): Response {
+  if (e instanceof ServerUnavailable) return fail(503, "Can't reach the server right now. Please try again in a moment.");
+  return fail(500, setupMessage);
 }
 
 /** The login token from "Authorization: Bearer ...", or null. */

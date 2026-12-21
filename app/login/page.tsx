@@ -7,9 +7,10 @@ import { clearPersonalData, loadIdentity, saveIdentity } from "@/components/sess
 import { browserSupabase } from "@/lib/supabase/browser";
 
 /** Where to go after login: ?next=/counter etc. Only pages of this site. */
+const NEXT_PAGES = ["/", "/loom", "/pass", "/wallet", "/manager", "/counter"];
 function nextPage(fallback: string): string {
   const next = new URLSearchParams(window.location.search).get("next");
-  return next && next.startsWith("/") && !next.startsWith("//") ? next : fallback;
+  return next && NEXT_PAGES.includes(next) ? next : fallback; // never another website
 }
 
 // Phone OTP login. Supabase sends a NEW code every time "Send code" is pressed,

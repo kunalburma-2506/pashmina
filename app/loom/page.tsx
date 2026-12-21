@@ -13,7 +13,7 @@ type BulkResult = { meal_id: string; ok: boolean; status?: string; reason?: Refu
 // The Loom: the whole week as a grid. Pick many meals, skip them in one tap.
 // Booking rule 6: each meal is checked against its own cutoff.
 export default function LoomPage() {
-  const { supabase, studentId, ready, offline: startedOffline, problem, retry } = useStudent();
+  const { supabase, studentId, ready, offline: startedOffline, problem, retry, checked } = useStudent();
   const today = useIstToday();
   const [meals, setMeals] = useState<MealWithStatus[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -28,13 +28,15 @@ export default function LoomPage() {
     setTimeout(() => setToast(null), 3500);
   }, []);
 
-  const refresh = useCallback(async () => {
-    if (!supabase || !studentId) return;
+  const refresh = useCallback(async (): Promise<MealWithStatus[]> => {
+    if (!supabase || !studentId) return [];
     const r = await loadMeals(supabase, studentId, today, istDate(6));
     setMeals(r.meals);
     setOffline(r.offline);
     setLoaded(true);
-  }, [supabase, studentId, today]);
+    return r.meals;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [supabase, studentId, today, checked]);
 
   useEffect(() => {
     refresh();
@@ -77,8 +79,8 @@ export default function LoomPage() {
         }),
       );
       setPicked(new Set());
-      await refresh();
-      if (status === "booked") prefetchPasses(supabase, studentId, meals.filter((m) => m.date <= istDate(1)));
+      const fresh = await refresh(); // the NEW statuses, so meals just put back get passes
+      if (status === "booked") prefetchPasses(supabase, studentId, fresh.filter((m) => m.date <= istDate(1)));
     } catch {
       say("No connection, so nothing changed. Please try again.");
     } finally {

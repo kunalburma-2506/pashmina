@@ -11,7 +11,7 @@ type RpcResult = { ok: true; status: string } | { ok: false; reason: RefuseReaso
 
 // Today: every meal is on by default. One tap skips it, another tap puts it back.
 export default function TodayPage() {
-  const { supabase, studentId, ready, offline: startedOffline, problem, retry } = useStudent();
+  const { supabase, studentId, ready, offline: startedOffline, problem, retry, checked } = useStudent();
   const today = useIstToday();
   const tomorrow = istDate(1);
   const [meals, setMeals] = useState<MealWithStatus[]>([]);
@@ -46,7 +46,7 @@ export default function TodayPage() {
     return () => {
       cancelled = true;
     };
-  }, [supabase, studentId, today, tomorrow]);
+  }, [supabase, studentId, today, tomorrow, checked]);
 
   async function toggle(meal: MealWithStatus) {
     if (!supabase || !studentId || pending.has(meal.id)) return;
@@ -67,7 +67,7 @@ export default function TodayPage() {
         setMeals((ms) => ms.map((m) => (m.id === meal.id ? { ...m, status: before } : m)));
         say(reasonText[result.reason as keyof typeof reasonText] ?? "That didn't work. Please try again.");
       } else {
-        updateCachedStatus(studentId, today, tomorrow, meal.id, wanted);
+        updateCachedStatus(studentId, meal.id, wanted);
         if (wanted === "skipped") forgetPass(studentId, meal.id);
         else prefetchPasses(supabase, studentId, [{ ...meal, status: wanted }]);
       }

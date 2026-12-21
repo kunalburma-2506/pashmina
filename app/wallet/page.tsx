@@ -53,7 +53,7 @@ const viewKey = (studentId: string) => `pashmina-wallet:${studentId}`;
 
 // Wallet + Ledger Thread: every rupee shows plainly where it is.
 export default function WalletPage() {
-  const { supabase, studentId, ready, offline, problem, retry } = useStudent();
+  const { supabase, studentId, ready, offline, problem, retry, checked } = useStudent();
   const [view, setView] = useState<WalletView | null>(null);
   const [stale, setStale] = useState(false); // showing a saved copy, not live numbers
   const [busy, setBusy] = useState(false);
@@ -126,7 +126,22 @@ export default function WalletPage() {
   useEffect(() => {
     if (studentId && !offline) recheck();
     else if (studentId) refresh();
-  }, [studentId, offline, recheck, refresh]);
+  }, [studentId, offline, recheck, refresh, checked]);
+
+  // Couldn't reach the server: try again by itself (connection back, app reopened, every 30 s).
+  useEffect(() => {
+    if (!stale) return;
+    const again = () => refresh();
+    const onVisible = () => document.visibilityState === "visible" && again();
+    window.addEventListener("online", again);
+    document.addEventListener("visibilitychange", onVisible);
+    const id = setInterval(again, 30_000);
+    return () => {
+      window.removeEventListener("online", again);
+      document.removeEventListener("visibilitychange", onVisible);
+      clearInterval(id);
+    };
+  }, [stale, refresh]);
 
   // While anything is pending, quietly re-check every 30 seconds.
   const hasPending = !!view?.txs.some((t) => t.status === "pending");
@@ -201,8 +216,13 @@ export default function WalletPage() {
           Your login has expired. <a href="/login">Log in again</a> to top up or refresh payments.
         </p>
       )}
-      {stale && view && (
-        <p className="note bad">Can&apos;t reach the server. Showing your balance as of {istTime(view.savedAt)}.</p>
+      {stale && (
+        <p className="note bad">
+          {view ? `Can't reach the server. Showing your balance as of ${istTime(view.savedAt)}.` : "Can't reach the server right now."}{" "}
+          <button type="button" className="link-button" onClick={() => refresh()}>
+            Try again
+          </button>
+        </p>
       )}
       <div className="card">
         <div className="note">Balance</div>

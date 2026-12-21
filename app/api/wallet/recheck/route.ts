@@ -5,7 +5,7 @@
 import { verifyPaymentSignature } from "@/lib/razorpay";
 import { SETUP_PROBLEM } from "@/lib/server/env";
 import { loadStuckTopups, recheckPending } from "@/lib/server/recheck";
-import { fail, serviceSupabase, studentFromRequest } from "@/lib/supabase/server";
+import { fail, serviceSupabase, studentFromRequest, routeError } from "@/lib/supabase/server";
 
 interface CheckoutReturn {
   razorpay_order_id?: string;
@@ -53,7 +53,7 @@ export async function POST(req: Request) {
     } catch {
       return Response.json({ ok: true, justPaid, recheck: "later" });
     }
-  } catch {
-    return fail(500, SETUP_PROBLEM);
+  } catch (e) {
+    return routeError(e, SETUP_PROBLEM);
   }
 }

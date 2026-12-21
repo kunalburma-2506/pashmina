@@ -3,7 +3,7 @@
 import { createOrder } from "@/lib/razorpay";
 import { validTopup } from "@/lib/rules/wallet";
 import { SETUP_PROBLEM } from "@/lib/server/env";
-import { fail, serviceSupabase, studentFromRequest } from "@/lib/supabase/server";
+import { fail, serviceSupabase, studentFromRequest, routeError } from "@/lib/supabase/server";
 
 export async function POST(req: Request) {
   try {
@@ -41,7 +41,7 @@ export async function POST(req: Request) {
     if (error) return fail(500, "Couldn't start the top-up. No money was taken.");
 
     return Response.json({ ok: true, orderId, amountPaise, keyId: process.env.RAZORPAY_KEY_ID });
-  } catch {
-    return fail(500, SETUP_PROBLEM);
+  } catch (e) {
+    return routeError(e, SETUP_PROBLEM);
   }
 }
