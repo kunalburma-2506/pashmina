@@ -26,11 +26,21 @@ export default function ManagerPage() {
   const [message, setMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    const client = browserSupabase();
-    client.auth.getSession().then(({ data }) => {
-      if (!data.session) router.replace("/login");
-      else setSupabase(client);
-    });
+    let client: SupabaseClient;
+    try {
+      client = browserSupabase();
+    } catch (e) {
+      // e.g. Supabase keys not set yet: say so instead of crashing the page
+      setMessage(e instanceof Error ? e.message : "Supabase is not set up.");
+      return;
+    }
+    client.auth
+      .getSession()
+      .then(({ data }) => {
+        if (!data.session) router.replace("/login");
+        else setSupabase(client);
+      })
+      .catch(() => setMessage("Couldn't reach the login service. Check the internet and reload."));
   }, [router]);
 
   const refresh = useCallback(async () => {
