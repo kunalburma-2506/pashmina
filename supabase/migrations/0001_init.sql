@@ -1,5 +1,6 @@
 -- Pashmina: first database migration.
--- Run this in the Supabase SQL editor (or `supabase db push`).
+-- Applied by `npm run db:setup` (or paste every file in this folder, in order,
+-- into the Supabase SQL editor).
 -- Rules in plain words live in plan.md (section 3); the same rules are tested in
 -- tests/booking.test.ts and tests/wallet.test.ts.
 --
@@ -23,8 +24,9 @@ create table public.hostels (
 create table public.students (
   id uuid primary key default gen_random_uuid(),
   name text not null,
-  -- digits only, with country code, e.g. 919876543210 (same format Supabase Auth uses)
-  phone text not null unique check (phone ~ '^[0-9]{10,15}$'),
+  -- digits only, with country code, e.g. 919876543210 (same format Supabase Auth uses).
+  -- A 10-digit number is turned into 91XXXXXXXXXX automatically (trigger below).
+  phone text not null unique check (phone ~ '^91[0-9]{10}$'),
   hostel_id uuid not null references public.hostels(id),
   room text,
   active boolean not null default true,
@@ -192,6 +194,24 @@ begin
 end;
 $$;
 
+-- Who is logged in? Links a student on first login (claim_student) and says
+-- whether this login manages a hostel. Returns {"student_id": uuid|null, "manager": bool}.
+create function public.whoami() returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_student uuid;
+begin
+  if auth.uid() is null then
+    return jsonb_build_object('student_id', null, 'manager', false);
+  end if;
+  v_student := public.claim_student();
+  return jsonb_build_object(
+    'student_id', v_student,
+    'manager', exists (select 1 from public.hostels where mess_manager_id = auth.uid())
+  );
+end;
+$$;
+
 -- Skip ("skipped") or undo ("booked") one meal. Booking rules 2, 3, 4, 5, 7.
 -- Returns {"ok":true,"status":...} or {"ok":false,"reason":...}.
 create function public.set_booking(p_meal_id uuid, p_status text, p_key text) returns jsonb
@@ -202,6 +222,7 @@ declare
   v_key text;
   v_saved jsonb;
   v_current public.booking_status;
+  v_written public.booking_status;
   v_result jsonb;
 begin
   select * into v_student from public.students where auth_user_id = auth.uid();
@@ -222,7 +243,9 @@ begin
     return v_saved;
   end if;
 
-  select * into v_meal from public.meals where id = p_meal_id;
+  -- The share lock makes the cutoff charge (close_meal) wait for this skip to be
+  -- saved, so a skip tapped in the last second is never charged.
+  select * into v_meal from public.meals where id = p_meal_id for share;
   select status into v_current from public.bookings
     where student_id = v_student.id and meal_id = p_meal_id for update;
 
@@ -236,11 +259,19 @@ begin
   elsif v_current = 'consumed' then
     v_result := jsonb_build_object('ok', false, 'reason', 'already_consumed');
   else
+    -- A Skip can never overwrite a meal the counter already marked as eaten,
+    -- even if both happen at the same moment (the upsert decides).
     insert into public.bookings (student_id, meal_id, status)
       values (v_student.id, p_meal_id, p_status::public.booking_status)
       on conflict (student_id, meal_id)
-      do update set status = excluded.status, updated_at = now();
-    v_result := jsonb_build_object('ok', true, 'status', p_status);
+      do update set status = excluded.status, updated_at = now()
+      where public.bookings.status <> 'consumed'
+      returning status into v_written;
+    if v_written is null then
+      v_result := jsonb_build_object('ok', false, 'reason', 'already_consumed');
+    else
+      v_result := jsonb_build_object('ok', true, 'status', p_status);
+    end if;
   end if;
 
   insert into public.idempotency_keys (key, student_id, result)
@@ -316,19 +347,31 @@ $$;
 create function public.close_meal(p_meal_id uuid) returns integer
 language plpgsql security definer set search_path = public as $$
 declare
+  v_meal public.meals;
   v_count integer;
 begin
+  -- Lock the meal. This waits for any skip still being saved (set_booking holds a
+  -- share lock on the meal), and a skip arriving later sees the meal closed.
+  select * into v_meal from public.meals where id = p_meal_id for update;
+  if v_meal.id is null or now() < v_meal.cutoff_at then
+    return 0;
+  end if;
+
+  -- Every active student gets a wallet first, so every charge really comes out of one.
+  insert into public.wallets (student_id)
+    select id from public.students where hostel_id = v_meal.hostel_id and active
+    on conflict do nothing;
+
   with charged as (
     insert into public.wallet_transactions (student_id, amount_paise, kind, status, meal_id)
-    select s.id, m.price_paise, 'meal', 'paid', m.id
-    from public.meals m
-    join public.students s on s.hostel_id = m.hostel_id and s.active
-    where m.id = p_meal_id
-      and m.price_paise > 0
-      and now() >= m.cutoff_at
+    select s.id, v_meal.price_paise, 'meal', 'paid', v_meal.id
+    from public.students s
+    where s.hostel_id = v_meal.hostel_id
+      and s.active
+      and v_meal.price_paise > 0
       and not exists (
         select 1 from public.bookings b
-        where b.student_id = s.id and b.meal_id = m.id and b.status = 'skipped'
+        where b.student_id = s.id and b.meal_id = v_meal.id and b.status = 'skipped'
       )
     on conflict (student_id, meal_id) where kind = 'meal' do nothing
     returning student_id, amount_paise
@@ -339,13 +382,16 @@ begin
   )
   select count(*) into v_count from debited;
 
-  update public.meals set closed = true where id = p_meal_id and now() >= cutoff_at;
+  update public.meals set closed = true where id = p_meal_id;
   return v_count;
 end;
 $$;
 
--- Move a top-up from pending to paid/failed. Wallet rules 2 and 4:
--- only a pending row changes, so a repeated confirmation credits nothing.
+-- Move a top-up to paid/failed. Wallet rules 2 and 4:
+-- * pending -> paid or failed
+-- * failed -> paid, only when Razorpay later confirms a real payment (money must
+--   never be taken without being credited)
+-- * paid never changes again, so a repeated confirmation credits nothing.
 create function public.settle_topup(p_gateway_ref text, p_status text) returns text
 language plpgsql security definer set search_path = public as $$
 declare
@@ -357,7 +403,8 @@ begin
   end if;
   update public.wallet_transactions
     set status = p_status::public.tx_status, updated_at = now()
-    where gateway_ref = p_gateway_ref and kind = 'topup' and status = 'pending'
+    where gateway_ref = p_gateway_ref and kind = 'topup'
+      and (status = 'pending' or (p_status = 'paid' and status = 'failed'))
     returning student_id, amount_paise into v_student, v_amount;
   if v_student is null then
     return 'no_change';
@@ -371,6 +418,94 @@ begin
 end;
 $$;
 
+-- The coming days' meals (and a simple rotating menu) for a hostel. Safe to run
+-- again: existing meals are left alone. The cron job runs it daily so meals never
+-- run out. Cutoffs are in India time; ask the mess manager for the real ones.
+create function public.ensure_meals(p_hostel_id uuid, p_days integer default 7) returns integer
+language plpgsql security definer set search_path = public as $$
+declare
+  v_today date := (now() at time zone 'Asia/Kolkata')::date;
+  v_count integer;
+begin
+  if p_days is null or p_days < 1 or p_days > 31 then
+    raise exception 'days must be between 1 and 31' using errcode = '22023';
+  end if;
+  with new_meals as (
+    insert into public.meals (hostel_id, date, type, cutoff_at, price_paise)
+    select p_hostel_id, d::date, t.type::public.meal_type,
+           ((d::date + t.cutoff_offset) at time zone 'Asia/Kolkata'), t.price_paise
+    from generate_series(v_today, v_today + (p_days - 1), interval '1 day') as d
+    cross join (values
+      ('breakfast', interval '-2 hours', 4000),           -- 10:00 pm the night before
+      ('lunch',     interval '10 hours 30 minutes', 7000), -- 10:30 am
+      ('snacks',    interval '15 hours', 2500),            -- 3:00 pm
+      ('dinner',    interval '18 hours', 7000)             -- 6:00 pm
+    ) as t(type, cutoff_offset, price_paise)
+    on conflict (hostel_id, date, type) do nothing
+    returning id, date, type
+  ), menu as (
+    insert into public.menu_items (meal_id, name, diet_tag)
+    select n.id, v.name, v.tag
+    from new_meals n
+    join (values
+      ('breakfast', 0, 'Aloo paratha with curd', 'veg'),
+      ('breakfast', 1, 'Poha and chai', 'veg'),
+      ('breakfast', 2, 'Bread omelette', 'egg'),
+      ('lunch', 0, 'Rajma chawal', 'veg'),
+      ('lunch', 1, 'Dal, roti, mixed veg', 'veg'),
+      ('lunch', 2, 'Chole bhature', 'veg'),
+      ('snacks', 0, 'Samosa and chai', 'veg'),
+      ('snacks', 1, 'Bread pakora', 'veg'),
+      ('snacks', 2, 'Maggi', 'veg'),
+      ('dinner', 0, 'Kadhai paneer, roti, rice', 'veg'),
+      ('dinner', 1, 'Egg curry, rice', 'egg'),
+      ('dinner', 2, 'Dum aloo, jeera rice', 'veg')
+    ) as v(type, rot, name, tag)
+      on v.type = n.type::text and v.rot = (extract(doy from n.date)::int % 3)
+    returning 1
+  )
+  select count(*) into v_count from new_meals;
+  return v_count;
+end;
+$$;
+
+-- Phone numbers: keep digits only and add 91 to a 10-digit Indian number, so they
+-- always match what Supabase Auth stores (91XXXXXXXXXX).
+create function public.normalize_student_phone() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  new.phone := regexp_replace(coalesce(new.phone, ''), '[^0-9]', '', 'g');
+  if length(new.phone) = 10 then
+    new.phone := '91' || new.phone;
+  end if;
+  return new;
+end;
+$$;
+create trigger students_normalize_phone
+  before insert or update of phone on public.students
+  for each row execute function public.normalize_student_phone();
+
+-- Every student always has a wallet (starts at ₹0).
+create function public.create_student_wallet() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.wallets (student_id) values (new.id) on conflict do nothing;
+  return new;
+end;
+$$;
+create trigger students_create_wallet
+  after insert on public.students
+  for each row execute function public.create_student_wallet();
+
+-- ---------------------------------------------------------------- table access
+-- New Supabase projects no longer give the app automatic access to new tables, so
+-- it is spelled out here. RLS (above) still decides WHICH rows each person sees.
+grant usage on schema public to anon, authenticated, service_role;
+revoke all on all tables in schema public from anon, authenticated;
+grant select on public.hostels, public.students, public.meals, public.menu_items,
+  public.bookings, public.wallets, public.wallet_transactions to authenticated;
+grant all on all tables in schema public to service_role;
+
 -- ---------------------------------------------------------------- who may call what
 
 revoke execute on all functions in schema public from public, anon;
@@ -378,6 +513,7 @@ revoke execute on all functions in schema public from public, anon;
 grant execute on function public.my_student_id() to authenticated;
 grant execute on function public.my_hostel_id() to authenticated;
 grant execute on function public.claim_student() to authenticated;
+grant execute on function public.whoami() to authenticated;
 grant execute on function public.set_booking(uuid, text, text) to authenticated;
 grant execute on function public.set_bookings_bulk(uuid[], text, text) to authenticated;
 grant execute on function public.saved_plates(date) to authenticated;
@@ -386,5 +522,7 @@ grant execute on function public.meal_headcount(uuid) to authenticated;
 -- Money functions: server (service_role) only.
 revoke execute on function public.close_meal(uuid) from authenticated;
 revoke execute on function public.settle_topup(text, text) from authenticated;
+revoke execute on function public.ensure_meals(uuid, integer) from authenticated;
 grant execute on function public.close_meal(uuid) to service_role;
 grant execute on function public.settle_topup(text, text) to service_role;
+grant execute on function public.ensure_meals(uuid, integer) to service_role;

@@ -30,10 +30,12 @@ const supabaseShim = `
   grant execute on function auth.uid() to anon, authenticated, service_role;
   grant usage on schema public to anon, authenticated, service_role;
 `;
-// Supabase grants every role full table rights by default and relies on RLS.
-// We copy that worst case, so these tests prove RLS is what protects the data.
-const supabaseGrants = `
-  grant all on all tables in schema public to anon, authenticated, service_role;
+// Older Supabase projects gave every role full rights on new tables by default;
+// newer ones give none. Start from the WORST case (everything granted): the
+// migration must take away what it shouldn't have, and RLS protects the rows.
+// (The migration's own "revoke ... grant select" lines are what we test.)
+const supabaseOldDefaults = `
+  alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
 `;
 
 const HOSTEL = "00000000-0000-4000-8000-000000000001";
@@ -70,8 +72,8 @@ async function mealId(type: string, offsetDays = 0, hostel = HOSTEL): Promise<st
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(supabaseShim);
+  await db.exec(supabaseOldDefaults);
   await db.exec(migration);
-  await db.exec(supabaseGrants);
   await db.exec(seed);
 
   // Two test students with real auth users, a manager, and a stranger.
@@ -142,9 +144,8 @@ describe("RLS: students only see their own data", () => {
     await asUser(ASHA_USER);
     await expect(
       db.query("insert into bookings (student_id, meal_id, status) values (my_student_id(), $1, 'skipped')", [dinner]),
-    ).rejects.toThrow(/row-level security/);
-    const upd = await db.query("update wallets set balance_paise = 99999999");
-    expect(upd.affectedRows ?? 0).toBe(0);
+    ).rejects.toThrow(/permission denied/);
+    await expect(db.query("update wallets set balance_paise = 99999999")).rejects.toThrow(/permission denied/);
   });
 
   it("not even signed-out visitors can call booking functions", async () => {
@@ -275,7 +276,7 @@ describe("money (server only)", () => {
     expect((await one<{ closed: boolean }>("select closed from meals where id = $1", [dinner])).closed).toBe(false);
   });
 
-  it("wallet rules 2 + 4: a paid confirmation credits once; failed stays failed", async () => {
+  it("wallet rules 2 + 4: a paid confirmation credits once; a late real payment still credits", async () => {
     await asAdmin();
     await db.exec(`
       insert into wallet_transactions (student_id, amount_paise, kind, status, gateway_ref)
@@ -287,12 +288,16 @@ describe("money (server only)", () => {
     expect((await one<{ r: string }>("select settle_topup('order_test_1', 'paid') as r")).r).toBe("credited");
     expect((await one<{ r: string }>("select settle_topup('order_test_1', 'paid') as r")).r).toBe("no_change");
     expect((await one<{ r: string }>("select settle_topup('order_test_2', 'failed') as r")).r).toBe("failed");
+    // Razorpay later confirms the money WAS taken: it must be credited, once.
+    expect((await one<{ r: string }>("select settle_topup('order_test_2', 'paid') as r")).r).toBe("credited");
     expect((await one<{ r: string }>("select settle_topup('order_test_2', 'paid') as r")).r).toBe("no_change");
+    // ...but a paid top-up never becomes failed.
+    expect((await one<{ r: string }>("select settle_topup('order_test_1', 'failed') as r")).r).toBe("no_change");
     await asUser(ASHA_USER);
     const w = await one<{ b: number }>("select balance_paise::int as b from wallets");
-    expect(w.b).toBe(100000 - 4000 + 20000);
+    expect(w.b).toBe(100000 - 4000 + 20000 + 30000);
     const tx = await db.query<{ status: string }>("select status from wallet_transactions where kind = 'topup' order by amount_paise");
-    expect(tx.rows.map((r) => r.status)).toEqual(["paid", "failed"]);
+    expect(tx.rows.map((r) => r.status)).toEqual(["paid", "paid"]);
   });
 });
 
@@ -411,7 +416,7 @@ describe("counter sync (record_meal_passes, 0002_counter.sql)", () => {
     }
     await asUser(ASHA_USER);
     await expect(db.query("select meal_served_count($1)", [lunch])).rejects.toThrow(/not allowed/);
-    await expect(db.query("select * from meal_passes")).resolves.toMatchObject({ rows: [] });
+    await expect(db.query("select * from meal_passes")).rejects.toThrow(/permission denied/);
   });
 
   it("refuses oversized batches and bad counter ids", async () => {
@@ -476,5 +481,93 @@ describe("counter sync: late syncs (counter offline for days)", () => {
       "select count(*)::int as n from pg_proc where proname = 'record_meal_passes' and pronargs = 2",
     );
     expect(r.n).toBe(0);
+  });
+});
+
+
+describe("audit fixes: access, phones, wallets, meals, whoami", () => {
+  it("signed-in users can only READ tables, and visitors can't even read", async () => {
+    await asUser(ASHA_USER);
+    await expect(db.query("select count(*) from meals")).resolves.toBeTruthy();
+    await expect(db.query("delete from wallet_transactions")).rejects.toThrow(/permission denied/);
+    await expect(db.query("update students set active = true")).rejects.toThrow(/permission denied/);
+    await expect(db.query("select * from idempotency_keys")).rejects.toThrow(/permission denied/);
+    await asUser(null, "anon");
+    await expect(db.query("select * from meals")).rejects.toThrow(/permission denied/);
+    await expect(db.query("select * from students")).rejects.toThrow(/permission denied/);
+  });
+
+  it("the server key can read and write the tables it needs", async () => {
+    await asUser(null, "service_role");
+    await expect(db.query("select count(*) from hostels")).resolves.toBeTruthy();
+    await expect(
+      db.query("update wallet_transactions set updated_at = updated_at where false"),
+    ).resolves.toBeTruthy();
+  });
+
+  it("a 10-digit phone gets 91 added, so it matches Supabase logins", async () => {
+    await asAdmin();
+    const r = await one<{ phone: string }>(
+      "insert into students (name, phone, hostel_id) values ('Ten Digit', '98765 43210', $1) returning phone",
+      [HOSTEL],
+    );
+    expect(r.phone).toBe("919876543210");
+    await expect(
+      db.query("insert into students (name, phone, hostel_id) values ('Bad', '12345', $1)", [HOSTEL]),
+    ).rejects.toThrow(/check/);
+  });
+
+  it("every new student gets a wallet automatically", async () => {
+    await asAdmin();
+    const r = await one<{ b: number }>(
+      "select w.balance_paise::int as b from wallets w join students s on s.id = w.student_id where s.phone = '919876543210'",
+    );
+    expect(r.b).toBe(0);
+  });
+
+  it("whoami links a student, and tells a manager apart", async () => {
+    await asUser(RAVI_USER);
+    const ravi = await one<{ w: { student_id: string | null; manager: boolean } }>("select whoami() as w");
+    expect(ravi.w.student_id).toBeTruthy();
+    expect(ravi.w.manager).toBe(false);
+    await asUser(MANAGER_USER);
+    expect((await one<{ w: unknown }>("select whoami() as w")).w).toEqual({ student_id: null, manager: true });
+    await asUser(STRANGER_USER);
+    expect((await one<{ w: unknown }>("select whoami() as w")).w).toEqual({ student_id: null, manager: false });
+  });
+
+  it("ensure_meals adds the coming days and never duplicates", async () => {
+    await asUser(null, "service_role");
+    const first = await one<{ n: number }>("select ensure_meals($1, 10) as n", [HOSTEL]);
+    expect(first.n).toBe(3 * 4); // days 8-10 were new; days 1-7 came from the seed
+    const again = await one<{ n: number }>("select ensure_meals($1, 10) as n", [HOSTEL]);
+    expect(again.n).toBe(0);
+    await asAdmin();
+    const menu = await one<{ n: number }>(
+      "select count(*)::int as n from meals m where m.hostel_id = $1 and not exists (select 1 from menu_items i where i.meal_id = m.id) and m.date >= (now() at time zone 'Asia/Kolkata')::date",
+      [HOSTEL],
+    );
+    expect(menu.n).toBe(0);
+    await asUser(MANAGER_USER);
+    await expect(db.query("select ensure_meals($1, 7)", [HOSTEL])).rejects.toThrow(/permission denied/);
+  });
+
+  it("the cutoff charge also charges a student whose wallet row was missing", async () => {
+    await asAdmin();
+    const student = (
+      await one<{ id: string }>("insert into students (name, phone, hostel_id) values ('No Wallet', '9811111111', $1) returning id", [HOSTEL])
+    ).id;
+    await db.query("delete from wallets where student_id = $1", [student]);
+    const meal = (
+      await one<{ id: string }>(
+        "insert into meals (hostel_id, date, type, cutoff_at, price_paise) values ($1, (now() at time zone 'Asia/Kolkata')::date - 2, 'snacks', now() - interval '2 days', 2500) returning id",
+        [HOSTEL],
+      )
+    ).id;
+    await asUser(null, "service_role");
+    await db.query("select close_meal($1)", [meal]);
+    await asAdmin();
+    const w = await one<{ b: number }>("select balance_paise::int as b from wallets where student_id = $1", [student]);
+    expect(w.b).toBe(-2500);
   });
 });
