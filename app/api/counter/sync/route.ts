@@ -5,6 +5,7 @@
 // Safe to retry: the same pass from the same counter always gets the same answer.
 import type { SyncResult } from "@/lib/counterStore";
 import { prepareSyncEntries } from "@/lib/server/counterSync";
+import { pemFromEnv } from "@/lib/server/env";
 import { bearerToken, fail, serviceSupabase, userClientFromRequest } from "@/lib/supabase/server";
 
 export async function POST(req: Request) {
@@ -16,7 +17,7 @@ export async function POST(req: Request) {
     const { data: who, error: whoError } = await client.auth.getUser(token);
     if (whoError || !who.user) return fail(401, "Please log in again on this counter.");
 
-    const publicKey = process.env.MEAL_PASS_PUBLIC_KEY?.replace(/\\n/g, "\n");
+    const publicKey = pemFromEnv("MEAL_PASS_PUBLIC_KEY");
     if (!publicKey) return fail(500, "Meal Pass keys are not set up yet.");
 
     const body = (await req.json().catch(() => null)) as { counterId?: unknown; passes?: unknown } | null;

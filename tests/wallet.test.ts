@@ -14,9 +14,12 @@ describe("wallet rules (plan.md section 3)", () => {
     expect(nextStatus("pending", "failed")).toEqual({ status: "failed", changed: true });
   });
 
-  it("rule 2: paid and failed never change again", () => {
+  it("rule 2: paid never changes again; failed only becomes paid on a real confirmation", () => {
     expect(nextStatus("paid", "failed")).toEqual({ status: "paid", changed: false });
-    expect(nextStatus("failed", "paid")).toEqual({ status: "failed", changed: false });
+    expect(nextStatus("paid", "paid")).toEqual({ status: "paid", changed: false });
+    expect(nextStatus("failed", "failed")).toEqual({ status: "failed", changed: false });
+    expect(nextStatus("failed", "paid")).toEqual({ status: "paid", changed: true });
+    expect(creditAmount("failed", "paid", 20000)).toBe(20000);
   });
 
   it("rule 4: the same confirmation twice credits only once", () => {
@@ -29,15 +32,28 @@ describe("wallet rules (plan.md section 3)", () => {
     expect(balance).toBe(20000);
   });
 
-  it("rule 5: re-check waits 2 minutes, gives up after 30", () => {
+  it("rule 5: re-check waits 2 minutes, gives up only when Razorpay says nobody paid", () => {
     const start = new Date("2026-12-21T10:00:00Z");
     const at = (min: number) => new Date(start.getTime() + min * 60_000);
     expect(recheckAction(start, at(1), "created")).toBe("too_new");
     expect(recheckAction(start, at(1), "paid")).toBe("mark_paid");
     expect(recheckAction(start, at(5), "attempted")).toBe("wait");
-    expect(recheckAction(start, at(5), null)).toBe("wait");
     expect(recheckAction(start, at(30), "created")).toBe("mark_failed");
     expect(recheckAction(start, at(45), "paid")).toBe("mark_paid");
+  });
+
+  it("rule 5: a Razorpay outage or wrong key never marks a payment failed", () => {
+    const start = new Date("2026-12-21T10:00:00Z");
+    const at = (min: number) => new Date(start.getTime() + min * 60_000);
+    expect(recheckAction(start, at(60), "unknown")).toBe("wait");
+    expect(recheckAction(start, at(60 * 48), null)).toBe("wait");
+  });
+
+  it("rule 5: a tried payment gets a full day before it is called failed", () => {
+    const start = new Date("2026-12-21T10:00:00Z");
+    const at = (min: number) => new Date(start.getTime() + min * 60_000);
+    expect(recheckAction(start, at(60), "attempted")).toBe("wait");
+    expect(recheckAction(start, at(24 * 60), "attempted")).toBe("mark_failed");
   });
 
   it("top-up limits are ₹50 to ₹5,000 in whole paise", () => {

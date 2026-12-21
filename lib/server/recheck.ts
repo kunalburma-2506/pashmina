@@ -18,7 +18,7 @@ export async function recheckPending(
   for (const row of rows) {
     const createdAt = new Date(row.created_at);
     // Don't bother Razorpay about very new top-ups; the student may still be paying.
-    const gateway = now.getTime() - createdAt.getTime() < RECHECK_AFTER_MS ? null : await fetchOrderStatus(row.gateway_ref);
+    const gateway = now.getTime() - createdAt.getTime() < RECHECK_AFTER_MS ? "unknown" : await fetchOrderStatus(row.gateway_ref);
     const action = recheckAction(createdAt, now, gateway);
     if (action === "mark_paid" || action === "mark_failed") {
       const status = action === "mark_paid" ? "paid" : "failed";

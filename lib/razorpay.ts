@@ -39,6 +39,7 @@ function authHeader(): string {
 
 export async function createOrder(amountPaise: number, receipt: string): Promise<{ id: string }> {
   const res = await fetch("https://api.razorpay.com/v1/orders", {
+    signal: AbortSignal.timeout(15_000),
     method: "POST",
     headers: { Authorization: authHeader(), "Content-Type": "application/json" },
     body: JSON.stringify({ amount: amountPaise, currency: "INR", receipt }),
@@ -47,13 +48,18 @@ export async function createOrder(amountPaise: number, receipt: string): Promise
   return (await res.json()) as { id: string };
 }
 
-export async function fetchOrderStatus(orderId: string): Promise<GatewayOrderStatus | null> {
-  const res = await fetch(`https://api.razorpay.com/v1/orders/${encodeURIComponent(orderId)}`, {
-    headers: { Authorization: authHeader() },
-  });
-  if (!res.ok) return null;
-  const body = (await res.json()) as { status?: string };
-  return body.status === "paid" || body.status === "attempted" || body.status === "created"
-    ? body.status
-    : null;
+/** Ask Razorpay about an order. Any problem asking (network, wrong key, outage)
+ *  gives "unknown", never a guess. */
+export async function fetchOrderStatus(orderId: string): Promise<GatewayOrderStatus> {
+  try {
+    const res = await fetch(`https://api.razorpay.com/v1/orders/${encodeURIComponent(orderId)}`, {
+      headers: { Authorization: authHeader() },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return "unknown";
+    const body = (await res.json()) as { status?: string };
+    return body.status === "paid" || body.status === "attempted" || body.status === "created" ? body.status : "unknown";
+  } catch {
+    return "unknown";
+  }
 }
