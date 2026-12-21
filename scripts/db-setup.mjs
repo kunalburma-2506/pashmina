@@ -31,6 +31,13 @@ if (missing.length) {
 
 const client = new pg.Client({ connectionString: dbUrl, ssl: { rejectUnauthorized: false } });
 
+// If a database was set up by hand (SQL editor) before this script, recognise what
+// is already there instead of failing on "already exists".
+const ALREADY_THERE = {
+  "0001_init.sql": "select to_regclass('public.hostels') is not null as done",
+  "0002_counter.sql": "select to_regprocedure('public.record_meal_passes(jsonb,text,uuid)') is not null as done",
+};
+
 async function adminFetch(path, init = {}) {
   const res = await fetch(`${apiUrl}${path}`, {
     ...init,
@@ -58,6 +65,11 @@ async function main() {
     const done = await client.query("select 1 from public._pashmina_migrations where name = $1", [file]);
     if (done.rowCount) {
       console.log(`  ✓ ${file} (already done)`);
+      continue;
+    }
+    if (ALREADY_THERE[file] && (await client.query(ALREADY_THERE[file])).rows[0]?.done) {
+      await client.query("insert into public._pashmina_migrations (name) values ($1)", [file]);
+      console.log(`  ✓ ${file} (was already in the database, marked as done)`);
       continue;
     }
     const sql = readFileSync(join(dir, file), "utf8");
@@ -94,16 +106,28 @@ async function main() {
   console.log(`  ✓ demo manager login ready (phone +91 ${DEMO_MANAGER_PHONE.slice(2)})`);
 
   console.log(`
-Done. Next, in Supabase > Authentication > Sign In / Providers > Phone, add these
-test phone numbers (no SMS is sent; the code is fixed):
-  ${DEMO_STUDENT_PHONE}=123456   (a fake student)
-  ${DEMO_MANAGER_PHONE}=654321   (the mess manager)
-Then run: npm run dev   and log in with 99990 00001 / 123456 or 90000 00000 / 654321.`);
+Done! Now turn on phone login with free test numbers (no SMS is sent):
+  1. Supabase > Authentication > Sign In / Providers > Phone > switch it ON.
+  2. SMS provider: pick Twilio and type any placeholder values
+     (e.g. AC00000000000000000000000000000000 / test / test). Nothing is sent to test numbers.
+  3. "Test phone numbers and OTPs": paste this one line:
+     ${DEMO_STUDENT_PHONE}=123456,${DEMO_MANAGER_PHONE}=654321
+  4. Set "valid until" a few months ahead, then Save.
+Then: npm run dev  and log in at http://localhost:3000
+  Student: 99990 00001, code 123456     Mess manager: 90000 00000, code 654321`);
 }
 
 main()
   .catch((e) => {
     console.error(`\nSetup failed: ${e.message}`);
+    if (["ENOTFOUND", "ENETUNREACH", "EAI_AGAIN"].includes(e.code)) {
+      console.error(
+        "Hint: use the 'Session pooler' connection string (Supabase > Connect), not 'Direct connection'.\n" +
+          "The direct one needs IPv6, which most home and hostel networks don't have.",
+      );
+    } else if (/password authentication failed/i.test(e.message)) {
+      console.error("Hint: check the database password inside SUPABASE_DB_URL. Special characters like @ # / must be URL-encoded.");
+    }
     process.exitCode = 1;
   })
   .finally(() => client.end().catch(() => {}));

@@ -126,12 +126,16 @@ checks payments in the same request. One slow step blocks everyone.
 
 **Wallet rules in plain words**
 1. A top-up starts as *pending*.
-2. *Pending* can become *paid* or *failed*. *Paid* and *failed* never change again.
+2. *Pending* can become *paid* or *failed*. *Paid* never changes again. *Failed* can
+   still become *paid*, but only if Razorpay later confirms a real payment: money is
+   never taken without being credited.
 3. Only a payment confirmation that is **signed by Razorpay** (webhook signature or a
    direct status check with our secret key) can mark a top-up *paid*.
 4. The same confirmation arriving twice credits the wallet only once.
-5. Pending top-ups older than 2 minutes are re-checked; after 30 minutes with no
-   payment they are marked *failed — no money taken*.
+5. Pending top-ups older than 2 minutes are re-checked. They are marked
+   *failed — no money taken* only when Razorpay itself says nobody paid (30 minutes
+   with no attempt, or a day for an attempt that never completed). If Razorpay can't
+   be reached, the top-up stays pending: an outage never turns a payment into "failed".
 
 **Decisions for the mess manager** (ask before Phase 1 ends)
 - Cutoff time for each meal (e.g. breakfast 10 pm the night before, lunch 10:30 am…)
