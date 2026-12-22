@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { isAuthRetryableFetchError, type SupabaseClient } from "@supabase/supabase-js";
 import QrScanner from "@/components/QrScanner";
 import { keepLoadedFilesOffline } from "@/components/RegisterServiceWorker";
 import { istDate, istTime } from "@/components/useStudent";
@@ -197,8 +197,13 @@ export default function CounterPage() {
   // 2. When online: check the login and refresh the meal list (now, on reconnect, every 30 min).
   const refreshOnline = useCallback(async () => {
     if (!supabase || !navigator.onLine) return;
-    const { data } = await supabase.auth.getSession();
+    const { data, error } = await supabase.auth.getSession();
     if (!data.session) {
+      if (isAuthRetryableFetchError(error)) {
+        // The login couldn't be refreshed because the server didn't answer. Still logged in.
+        if (!loadConfig()) setSetupProblem("Can't reach the server right now. Check the internet, then reload.");
+        return;
+      }
       if (!loadConfig()) router.replace("/login?next=/counter");
       else setNeedsLogin(true);
       return;
@@ -278,8 +283,9 @@ export default function CounterPage() {
     if (batch.length === 0) return;
     syncingRef.current = true;
     try {
-      const { data } = await supabase.auth.getSession();
+      const { data, error } = await supabase.auth.getSession();
       if (!data.session) {
+        if (isAuthRetryableFetchError(error)) return; // server didn't answer: try again in 15 s
         setNeedsLogin(true);
         return;
       }

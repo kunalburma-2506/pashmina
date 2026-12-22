@@ -6,7 +6,7 @@
 import type { SyncResult } from "@/lib/counterStore";
 import { prepareSyncEntries } from "@/lib/server/counterSync";
 import { pemFromEnv } from "@/lib/server/env";
-import { bearerToken, fail, serviceSupabase, userClientFromRequest } from "@/lib/supabase/server";
+import { bearerToken, fail, isAuthServiceDown, serviceSupabase, userClientFromRequest } from "@/lib/supabase/server";
 
 export async function POST(req: Request) {
   try {
@@ -15,6 +15,10 @@ export async function POST(req: Request) {
     if (!token || !client) return fail(401, "Please log in again on this counter.");
 
     const { data: who, error: whoError } = await client.auth.getUser(token);
+    if (whoError && isAuthServiceDown(whoError)) {
+      // Not a logout: the counter keeps its passes and tries again by itself.
+      return fail(503, "Can't reach the server right now. Passes are kept on this counter and will be sent again.");
+    }
     if (whoError || !who.user) return fail(401, "Please log in again on this counter.");
 
     const publicKey = pemFromEnv("MEAL_PASS_PUBLIC_KEY");

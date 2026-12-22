@@ -50,6 +50,14 @@ function isLoginError(error: { code?: string; message?: string }): boolean {
   return code === "PGRST301" || code === "PGRST302" || code === "PGRST303" || /jwt|token/i.test(error.message ?? "");
 }
 
+/**
+ * Did the login service itself fail (network, timeout, overloaded, 5xx), rather than
+ * turn this login down? Then the caller is still logged in and should just retry.
+ */
+export function isAuthServiceDown(error: { status?: number }): boolean {
+  return !error.status || error.status >= 500 || error.status === 429;
+}
+
 /** Turn an unexpected error in a route into a plain-words answer. */
 export function routeError(e: unknown, setupMessage: string): Response {
   if (e instanceof ServerUnavailable) return fail(503, "Can't reach the server right now. Please try again in a moment.");
