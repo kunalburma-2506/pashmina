@@ -1,111 +1,68 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import type { SupabaseClient } from "@supabase/supabase-js";
-import Shell from "@/components/Shell";
+import { adminGate, OfflineNote } from "@/components/AdminGate";
+import Icon, { mealIcon } from "@/components/Icon";
+import Sky from "@/components/Sky";
+import { useAdmin } from "@/components/useAdmin";
+import { useMealTimes } from "@/components/useMealTimes";
+import { useNow } from "@/components/useNow";
+import { firstName, useProfile } from "@/components/useProfile";
 import { dayName, istDate, istTime, useIstToday } from "@/components/useStudent";
-import { browserSupabase } from "@/lib/supabase/browser";
+import { isServing, nextMeal, timeRange } from "@/lib/serving";
 
 interface Row {
   id: string;
   date: string;
   type: string;
   cutoff_at: string;
-  booked: number | null;
-  skipped: number | null;
-  served: number | null;
+  booked: number;
+  skipped: number;
+  served: number;
 }
 
-// Mess manager: headcounts only. No phone numbers, no wallets (RLS + meal_headcount).
+// Admin home: how many plates to cook, how many are served. Numbers only, no students.
 export default function ManagerPage() {
-  const router = useRouter();
+  const admin = useAdmin();
+  const { supabase, status, hostel } = admin;
   const today = useIstToday();
-  const [supabase, setSupabase] = useState<SupabaseClient | null>(null);
-  const [rows, setRows] = useState<Row[]>([]);
-  const [hostel, setHostel] = useState<{ id: string; name: string } | null>(null);
-  const [setupProblem, setSetupProblem] = useState<string | null>(null);
-  const [notManager, setNotManager] = useState(false);
-  const [refreshProblem, setRefreshProblem] = useState<string | null>(null);
+  const now = useNow();
+  const times = useMealTimes(supabase, status === "ok");
+  const { profile } = useProfile(supabase, status === "ok");
+  const [rows, setRows] = useState<Row[] | null>(null);
+  const [failed, setFailed] = useState(false);
   const [lastUpdate, setLastUpdate] = useState<string | null>(null);
-
-  useEffect(() => {
-    let client: SupabaseClient;
-    try {
-      client = browserSupabase();
-    } catch (e) {
-      setSetupProblem(e instanceof Error ? e.message : "Supabase is not set up.");
-      return;
-    }
-    client.auth
-      .getSession()
-      .then(({ data, error }) => {
-        // No signal + expired login: not a log-out. Show the page and keep trying.
-        if (data.session || error || !navigator.onLine) setSupabase(client);
-        else router.replace("/login?next=/manager");
-      })
-      .catch(() => setSetupProblem("Couldn't reach the login service. Check the internet and reload."));
-  }, [router]);
+  const latest = useRef(0);
+  const hostelId = hostel?.id;
 
   const refresh = useCallback(async () => {
-    if (!supabase) return;
-    const { data: s, error: sessionError } = await supabase.auth.getSession();
-    const userId = s.session?.user.id;
-    if (!userId) {
-      if (sessionError || !navigator.onLine) {
-        setRefreshProblem("Couldn't refresh (no connection). Will try again in 30 seconds.");
-        return; // keep the numbers we already have
-      }
-      router.replace("/login?next=/manager");
-      return;
-    }
-    const { data: hostels, error } = await supabase.from("hostels").select("id, name").eq("mess_manager_id", userId);
-    if (error) {
-      setRefreshProblem("Couldn't refresh. Will try again in 30 seconds.");
-      return; // keep the numbers we already have
-    }
-    if (!hostels || hostels.length === 0) {
-      setNotManager(true);
-      return;
-    }
-    setNotManager(false);
-    setHostel(hostels[0]);
-    const { data: meals, error: mealError } = await supabase
+    if (!supabase || !hostelId || status !== "ok") return;
+    const mine = ++latest.current;
+    const { data: meals, error } = await supabase
       .from("meals")
       .select("id, date, type, cutoff_at")
-      .eq("hostel_id", hostels[0].id)
+      .eq("hostel_id", hostelId)
       .gte("date", today)
       .lte("date", istDate(1))
       .order("cutoff_at");
-    if (mealError) {
-      setRefreshProblem("Couldn't refresh. Will try again in 30 seconds.");
-      return;
-    }
-    let failed = false;
+    let bad = !!error;
     const withCounts = await Promise.all(
       (meals ?? []).map(async (m) => {
         const [head, served] = await Promise.all([
           supabase.rpc("meal_headcount", { p_meal_id: m.id }),
           supabase.rpc("meal_served_count", { p_meal_id: m.id }),
         ]);
-        if (head.error || served.error) failed = true;
         const c = (head.data as { booked: number; skipped: number }[] | null)?.[0];
-        return {
-          ...m,
-          booked: c?.booked ?? null,
-          skipped: c?.skipped ?? null,
-          served: typeof served.data === "number" ? served.data : null,
-        } as Row;
+        if (head.error || served.error || !c) bad = true;
+        return { ...m, booked: c?.booked ?? 0, skipped: c?.skipped ?? 0, served: Number(served.data ?? 0) } as Row;
       }),
     );
-    if (failed) {
-      setRefreshProblem("Couldn't refresh. Will try again in 30 seconds.");
-      return; // keep the numbers we already have
-    }
+    if (mine !== latest.current) return;
+    setFailed(bad);
+    if (bad) return; // keep the numbers we already have
     setRows(withCounts);
-    setRefreshProblem(null);
     setLastUpdate(new Date().toISOString());
-  }, [supabase, router, today]);
+  }, [supabase, hostelId, status, today]);
 
   useEffect(() => {
     refresh();
@@ -113,47 +70,80 @@ export default function ManagerPage() {
     return () => clearInterval(id);
   }, [refresh]);
 
-  if (setupProblem) {
-    return (
-      <Shell title="Headcount" subtitle="mess manager" hideNav>
-        <p className="note">{setupProblem}</p>
-      </Shell>
-    );
-  }
+  const gate = adminGate(admin, "Admin");
+  if (gate) return gate;
+
+  const timeOf = (type: string) => times.find((t) => t.type === type);
+  const todays = rows?.filter((r) => r.date === today) ?? [];
+  const nextType = now ? nextMeal(times, todays.map((r) => r.type), now) : null;
+  const next = todays.find((r) => r.type === nextType);
+  const nextTime = next && timeOf(next.type);
+  const serving = !!nextTime && !!now && isServing(nextTime, now);
+  const days = [...new Set(rows?.map((r) => r.date) ?? [])];
 
   return (
-    <Shell title="Headcount" subtitle={hostel?.name ?? "mess manager"} hideNav supabase={supabase}>
-      {notManager && <p className="note">This login isn&apos;t the mess manager for any hostel.</p>}
-      {/* Always there, also with no signal: the counter is the screen that works offline. */}
-      {!notManager && (
-        <Link className="button" href="/counter" style={{ display: "inline-block", textDecoration: "none" }}>
-          Open the counter (scan Meal Passes)
+    <main>
+      <Sky hostel={hostel?.name} name={profile?.admin?.name === "Mess manager" ? "" : firstName(profile?.admin?.name)} fullName={profile?.admin?.name} profileHref="/account">
+        <div style={{ height: 38 }} />
+      </Sky>
+      <div className="shell">
+        {next && (
+          <section className="next" data-meal={next.type} aria-label="Next meal">
+            <div className="next-top">
+              <span>{serving ? "Being served now" : "Next meal"}</span>
+              <span>{nextTime && timeRange(nextTime)}</span>
+            </div>
+            <div className="big type">{next.type}</div>
+            <div className="count-row" style={{ marginTop: 10 }}>
+              <div>
+                <div className="count">{next.booked.toLocaleString("en-IN")}</div>
+                <div className="note" style={{ margin: 0 }}>plates to cook</div>
+              </div>
+              <div style={{ textAlign: "right" }}>
+                <div className="count">{next.served.toLocaleString("en-IN")}</div>
+                <div className="note" style={{ margin: 0 }}>served</div>
+              </div>
+            </div>
+            <div className="meter" aria-hidden>
+              <i style={{ width: `${next.booked ? Math.min(100, (next.served / next.booked) * 100) : 0}%` }} />
+            </div>
+          </section>
+        )}
+        {/* Always there, also with no signal: the counter is the screen that works offline. */}
+        <Link className="button wide" href="/counter" style={{ marginTop: next ? 0 : 18, minHeight: 60, fontSize: 19 }}>
+          <Icon name="scan" />
+          Scan meal passes
         </Link>
-      )}
-      {refreshProblem && <p className="note bad">{refreshProblem}</p>}
-      {hostel && rows.length === 0 && !refreshProblem && <p className="note">No meals listed for today or tomorrow.</p>}
-      {rows.map((r) => (
-        <div key={r.id} className="card meal">
-          <div className="what">
-            <div className="type">
-              {dayName(r.date)} · {r.type}
-            </div>
-            <div className="cutoff">
-              {Date.now() < new Date(r.cutoff_at).getTime() ? `Changes close at ${istTime(r.cutoff_at)}` : "Final"} ·{" "}
-              {r.skipped ?? "–"} skipped
-              {r.served ? ` · ${r.served} served` : ""}
-            </div>
-          </div>
-          <div className="count-box">
-            <div className="count">{r.booked ?? "–"}</div>
-            <div className="count-label">to cook</div>
-          </div>
-        </div>
-      ))}
-      <p className="note">
-        Updates every 30 seconds{lastUpdate ? ` (last: ${istTime(lastUpdate)})` : ""}. Numbers only: no student details are shown
-        here.
-      </p>
-    </Shell>
+        <OfflineNote {...admin} />
+        {failed && status === "ok" && <p className="note bad" style={{ marginTop: 14 }}>Couldn&apos;t refresh the numbers. It tries again every 30 seconds.</p>}
+        {!rows && status !== "offline" && !failed && <p className="note" style={{ marginTop: 18 }}>Counting plates…</p>}
+        {rows?.length === 0 && <p className="note" style={{ marginTop: 18 }}>No meals listed for today or tomorrow.</p>}
+        {days.map((d) => (
+          <section key={d}>
+            <h2>{dayName(d)}</h2>
+            <ul className="list">
+              {rows!.filter((r) => r.date === d).map((r) => (
+                <li key={r.id}>
+                  <div className="item">
+                    <span className="badge" data-meal={r.type}>
+                      <Icon name={mealIcon(r.type)} />
+                    </span>
+                    <span className="grow">
+                      <span className="type">{r.type}</span>
+                      <span className="sub" style={{ display: "block" }}>
+                        {r.skipped} skipped{r.served ? `, ${r.served} served` : ""}.{" "}
+                        {(now ?? 0) < new Date(r.cutoff_at).getTime() ? `Can change till ${istTime(r.cutoff_at)}` : "Final number"}
+                      </span>
+                    </span>
+                    <span className="count" style={{ fontSize: 28 }}>{r.booked.toLocaleString("en-IN")}</span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+        {lastUpdate && <p className="note">Updates every 30 seconds. Last: {istTime(lastUpdate)}.</p>}
+      </div>
+    </main>
   );
 }

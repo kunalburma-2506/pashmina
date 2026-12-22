@@ -1,16 +1,9 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import Icon from "./Icon";
 import { logout } from "./session";
-
-const tabs = [
-  { href: "/", label: "Today", icon: "🍽️" },
-  { href: "/loom", label: "Loom", icon: "🧶" },
-  { href: "/pass", label: "Pass", icon: "🎟️" },
-  { href: "/wallet", label: "Wallet", icon: "🪙" },
-];
 
 export function LogoutButton({ supabase, className }: { supabase: SupabaseClient | null; className: string }) {
   const [busy, setBusy] = useState(false);
@@ -29,45 +22,32 @@ export function LogoutButton({ supabase, className }: { supabase: SupabaseClient
   );
 }
 
-/** Page frame: brand line on top (with Log out when logged in), tabs at the bottom. */
+/** Page frame: a title bar with an optional way back and one button. */
 export default function Shell({
   title,
-  subtitle,
+  back,
+  action,
   children,
-  hideNav = false,
-  supabase,
 }: {
   title: string;
-  subtitle?: string;
+  /** where the back arrow goes; no arrow on a tab's own page */
+  back?: string;
+  action?: React.ReactNode;
   children: React.ReactNode;
-  hideNav?: boolean;
-  /** pass the client when someone is logged in, to show "Log out" */
-  supabase?: SupabaseClient | null;
 }) {
-  const path = usePathname();
   return (
-    <>
-      <main className="shell">
-        <header className="brand">
-          <h1>{title}</h1>
-          <div className="brand-side">
-            {subtitle && <small>{subtitle}</small>}
-            {supabase && <LogoutButton supabase={supabase} className="link-button" />}
-          </div>
-        </header>
-        {children}
-      </main>
-      {!hideNav && (
-        <nav className="nav" aria-label="Main">
-          {tabs.map((t) => (
-            <Link key={t.href} href={t.href} className={path === t.href ? "active" : ""} aria-current={path === t.href ? "page" : undefined}>
-              <span aria-hidden>{t.icon}</span>
-              {t.label}
-            </Link>
-          ))}
-        </nav>
-      )}
-    </>
+    <main className="shell">
+      <header className="bar">
+        {back && (
+          <Link className="icon-button" href={back} aria-label="Back">
+            <Icon name="back" />
+          </Link>
+        )}
+        <h1>{title}</h1>
+        {action}
+      </header>
+      {children}
+    </main>
   );
 }
 

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { isAuthRetryableFetchError, type SupabaseClient } from "@supabase/supabase-js";
+import Icon from "@/components/Icon";
 import QrScanner from "@/components/QrScanner";
 import { keepLoadedFilesOffline } from "@/components/RegisterServiceWorker";
 import { istDate, istTime } from "@/components/useStudent";
@@ -20,13 +21,14 @@ import {
   type SyncResult,
 } from "@/lib/counterStore";
 import { checkPassAtCounter, rawKeyFromPem, verdictText, type CounterMeal, type PassVerdict } from "@/lib/passCheck";
+import { DEFAULT_TIMES, mealForNow, timeRange, type MealTime } from "@/lib/serving";
 import { browserSupabase } from "@/lib/supabase/browser";
 
 // Counter screen: the mess counter scans Meal Passes, even with no internet.
 // - Passes are checked on this device with the public key (no server needed).
 // - Each accepted pass is remembered, so the same pass is refused a second time.
 // - When online, accepted passes are sent to the server every few seconds.
-// The counter is logged in as the hostel's mess manager. If that login expires
+// The counter is logged in as an admin of the mess. If that login expires
 // while offline, the counter keeps checking passes and sends them after a new login.
 
 const STATE_KEY = "pashmina-counter-state:v1";
@@ -41,6 +43,7 @@ interface CounterConfig {
   publicKeyPem: string;
   meals: (CounterMeal & { cutoffAt: string })[]; // today and the next 6 days, so the counter works offline all week
   date: string; // India date the list was loaded
+  times?: MealTime[]; // when each meal is served (missing in configs saved by older versions)
 }
 
 type Verdict = PassVerdict & { shownAt: number };
@@ -74,11 +77,11 @@ function todaysMeals(config: CounterConfig | null): CounterConfig["meals"] {
   return config ? config.meals.filter((m) => m.date === today) : [];
 }
 
-/** The meal being served now: the latest one today whose cutoff has passed, else today's first. */
-function currentMeal(config: CounterConfig | null, now = Date.now()): string | null {
+/** The meal the clock says to scan for (7:00 am -> breakfast). */
+function currentMeal(config: CounterConfig | null): string | null {
   const meals = todaysMeals(config);
-  const passed = meals.filter((m) => new Date(m.cutoffAt).getTime() <= now);
-  return (passed.at(-1) ?? meals[0])?.id ?? null;
+  const type = mealForNow(config?.times ?? DEFAULT_TIMES, meals.map((m) => m.type));
+  return meals.find((m) => m.type === type)?.id ?? null;
 }
 
 // One shared sound player. Phones only allow sound after a tap, so it is switched
@@ -121,7 +124,8 @@ export default function CounterPage() {
   const [supabase, setSupabase] = useState<SupabaseClient | null>(null);
   const [config, setConfig] = useState<CounterConfig | null>(null);
   const [rawKey, setRawKey] = useState<Uint8Array | null>(null);
-  const [mealId, setMealId] = useState<string | null>(null);
+  // A meal picked by hand. It holds until the clock moves on to the next meal.
+  const [picked, setPicked] = useState<{ id: string; insteadOf: string | null } | null>(null);
   const [state, setState] = useState<CounterState | null>(null);
   const stateRef = useRef<CounterState | null>(null);
   const [verdict, setVerdict] = useState<Verdict | null>(null);
@@ -174,7 +178,6 @@ export default function CounterPage() {
   const applyConfig = useCallback((c: CounterConfig) => {
     setConfig(c);
     setRawKey(rawKeyFromPem(c.publicKeyPem));
-    setMealId((m) => (m && todaysMeals(c).some((x) => x.id === m) ? m : currentMeal(c)));
   }, []);
 
   // 1. Start from what this counter remembers. Works with no internet at all.
@@ -227,7 +230,7 @@ export default function CounterPage() {
 
   // 3. Small things that keep a long-running counter healthy.
   useEffect(() => {
-    // Re-draw every minute, so after midnight the counter moves to the new day's meals.
+    // Re-draw every 15 seconds, so the counter moves on to the next meal by itself.
     const tick = setInterval(() => {
       setTick((t) => t + 1);
       // Forget old, already-sent passes so storage stays small on an always-on counter.
@@ -239,7 +242,7 @@ export default function CounterPage() {
           setState(pruned);
         }
       }
-    }, 60_000);
+    }, 15_000);
     // Other tabs of this counter.
     const onStorage = (e: StorageEvent) => e.key === STATE_KEY && pullFromOtherTabs();
     window.addEventListener("storage", onStorage);
@@ -337,21 +340,19 @@ export default function CounterPage() {
     };
   }, [sync, refreshOnline]);
 
+  // Worked out again on every redraw (at least every 15 s), so the counter follows the
+  // clock by itself: from meal to meal, and after midnight to the new day.
   const meals = todaysMeals(config);
-  const meal = meals.find((m) => m.id === mealId) ?? null;
+  const clockId = currentMeal(config);
+  const byHand = !!picked && picked.insteadOf === clockId && meals.some((m) => m.id === picked.id);
+  const meal = meals.find((m) => m.id === (byHand ? picked.id : clockId)) ?? null;
+  const mealId = meal?.id ?? null;
+  const pick = (id: string) => setPicked(id === clockId ? null : { id, insteadOf: clockId });
 
   // A different meal: a QR still held up should be checked again, not ignored.
   useEffect(() => {
     lastCodeRef.current = null;
   }, [mealId]);
-
-  // After midnight the chosen meal belongs to yesterday: move to today's meal.
-  useEffect(() => {
-    if (config && !meal) {
-      const next = currentMeal(config);
-      if (next) setMealId(next);
-    }
-  }, [config, meal]);
 
   // 5. Plates served by ALL counters (server count), when online.
   useEffect(() => {
@@ -453,7 +454,7 @@ export default function CounterPage() {
         <div className="counter-panel">
           <h1>Counter</h1>
           <p>{setupProblem}</p>
-          <p className="note">The first time, the counter must be online and logged in as the mess manager.</p>
+          <p className="note">The first time, the counter must be online and logged in as an admin.</p>
           <Link className="button" href="/manager">
             Back
           </Link>
@@ -489,21 +490,34 @@ export default function CounterPage() {
             {offlineReady ? " · ready for offline" : online && " · not saved for offline yet"}
           </div>
         </div>
-        <label className="counter-meal">
-          <span className="sr-only">Meal being served</span>
-          <select value={mealId ?? ""} onChange={(e) => setMealId(e.target.value)}>
-            {meals.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.type}
-              </option>
-            ))}
-          </select>
-        </label>
+        <Link className="icon-button" href="/manager" aria-label="Close the counter" style={{ margin: 0 }}>
+          <Icon name="close" />
+        </Link>
       </header>
+
+      {meal && (
+        <section className="counter-now" data-meal={meal.type}>
+          <div>
+            <div className="note">{byHand ? "Picked by you" : "Scanning for"}</div>
+            <div className="big type">{meal.type}</div>
+            <div className="note">{timeRange((config.times ?? DEFAULT_TIMES).find((t) => t.type === meal.type) ?? DEFAULT_TIMES[0])}</div>
+          </div>
+          <label className="counter-meal">
+            <span className="sr-only">Scan for another meal</span>
+            <select value={meal.id} onChange={(e) => pick(e.target.value)}>
+              {meals.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.type}
+                </option>
+              ))}
+            </select>
+          </label>
+        </section>
+      )}
 
       {needsLogin && (
         <p className="counter-warn">
-          Logged out. Passes are still checked here and kept safe. <Link href="/login?next=/counter">Log in as the mess manager</Link> to send them.
+          Logged out. Passes are still checked here and kept safe. <Link href="/login?next=/counter">Log in as an admin</Link> to send them.
         </p>
       )}
       {storageProblem && (
@@ -519,7 +533,7 @@ export default function CounterPage() {
       )}
       {meals.length === 0 && !staleList && <p className="counter-warn">No meals are listed for today.</p>}
 
-      <div className="counter-stage">
+      <div className="counter-stage" data-meal={meal?.type}>
         {meal && rawKey ? (
           <QrScanner onCode={(t) => handleCode(t, "camera")} paused={!!verdict} />
         ) : (
@@ -535,11 +549,11 @@ export default function CounterPage() {
             {!verdict.ok && verdict.problem === "other_meal" && meals.some((m) => m.id === verdict.payload?.m) && (
               <button
                 type="button"
-                className="saffron"
-                style={{ marginTop: 14 }}
+                className="soft"
+                style={{ marginTop: 18 }}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setMealId(verdict.payload!.m);
+                  pick(verdict.payload!.m);
                   setVerdict(null);
                 }}
               >
@@ -577,7 +591,7 @@ export default function CounterPage() {
         <label htmlFor="manual">No camera? Paste the pass text here (a USB/Bluetooth scanner works anywhere on this page):</label>
         <div className="row">
           <input id="manual" value={manual} onChange={(e) => setManual(e.target.value)} placeholder="Pass text" autoComplete="off" />
-          <button type="submit" className="saffron">
+          <button type="submit" className="soft">
             Check
           </button>
         </div>
@@ -606,7 +620,7 @@ export default function CounterPage() {
       )}
 
       <p className="note counter-foot">
-        Counter {state.counterId.slice(-6)} · Tap the screen once to turn on sound · <Link href="/manager">Headcount</Link>
+        Counter {state.counterId.slice(-6)} · Tap the screen once to turn on sound · <Link href="/manager">Admin home</Link>
       </p>
     </main>
   );
@@ -614,14 +628,14 @@ export default function CounterPage() {
 
 /** Everything the counter needs to work offline for the coming week. */
 async function fetchConfig(client: SupabaseClient): Promise<CounterConfig> {
-  const { data: user } = await client.auth.getUser();
-  const { data: hostels, error } = await client
-    .from("hostels")
-    .select("id, name")
-    .eq("mess_manager_id", user.user?.id ?? "");
+  const { data: hostelId, error } = await client.rpc("my_managed_hostel");
   if (error) throw new Error("Couldn't load the hostel. Check the internet and try again.");
-  if (!hostels || hostels.length === 0) throw new Error("This login isn't the mess manager for any hostel.");
-  const hostel = hostels[0];
+  if (!hostelId) throw new Error("This login isn't an admin of the mess.");
+  const [{ data: hostel, error: hErr }, { data: times }] = await Promise.all([
+    client.from("hostels").select("id, name").eq("id", hostelId).single(),
+    client.from("meal_times").select("type, serve_from, serve_to").eq("hostel_id", hostelId),
+  ]);
+  if (hErr) throw new Error("Couldn't load the hostel. Check the internet and try again.");
   const today = istDate();
   const { data: meals, error: mErr } = await client
     .from("meals")
@@ -640,6 +654,7 @@ async function fetchConfig(client: SupabaseClient): Promise<CounterConfig> {
     hostelName: hostel.name,
     publicKeyPem: key.publicKey,
     date: today,
+    times: times?.length === 4 ? times : undefined,
     meals: (meals ?? []).map((m) => ({ id: m.id, hostelId: m.hostel_id, date: m.date, type: m.type, cutoffAt: m.cutoff_at })),
   };
 }

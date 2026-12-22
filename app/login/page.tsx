@@ -1,68 +1,94 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { isAuthRetryableFetchError } from "@supabase/supabase-js";
-import Shell from "@/components/Shell";
+import DayWeave from "@/components/DayWeave";
+import Icon from "@/components/Icon";
+import type { MealWithStatus } from "@/components/meals";
 import { clearPersonalData, loadIdentity, saveIdentity } from "@/components/session";
+import { useNow } from "@/components/useNow";
 import { browserSupabase } from "@/lib/supabase/browser";
+import { skyNow } from "@/lib/serving";
 
-/** Where to go after login: ?next=/counter etc. Only pages of this site. */
-const NEXT_PAGES = ["/", "/loom", "/pass", "/wallet", "/manager", "/counter"];
-function nextPage(fallback: string): string {
+type Side = "student" | "admin";
+const PAGES: Record<Side, string[]> = {
+  student: ["/", "/meals", "/loom", "/pass", "/history", "/wallet", "/me"],
+  admin: ["/manager", "/counter", "/menu", "/people", "/account"],
+};
+/** Where to go after login: ?next=/counter etc. Only pages of this site, on the side chosen. */
+function nextPage(side: Side): string {
   const next = new URLSearchParams(window.location.search).get("next");
-  return next && NEXT_PAGES.includes(next) ? next : fallback; // never another website
+  return next && PAGES[side].includes(next) ? next : PAGES[side][0];
 }
 
-/** Why no code was sent, in plain words (never the SMS company's own error text). */
-function sendProblem(code: string | undefined): string {
-  if (code === "over_sms_send_rate_limit" || code === "over_request_rate_limit") {
-    return "Too many tries. Please wait a minute, then ask for a new code.";
-  }
-  return "We couldn't text a code to this number. Check the number, or ask the mess office for help.";
-}
+const OFFLINE = "No connection. Please check the internet and try again.";
+const THREADS = ["breakfast", "lunch", "snacks", "dinner"].map((type) => ({ id: type, type, status: "booked" })) as MealWithStatus[];
 
-// Phone OTP login. Supabase sends a NEW code every time "Send code" is pressed,
-// and each code expires after a few minutes (Supabase > Auth > Providers > Phone).
+// The first page. Choose Student or Admin, type your number, then a code. The code comes
+// by SMS (Supabase) or from the mess office (Pashmina makes it: /api/login/code).
 export default function LoginPage() {
   const router = useRouter();
+  const now = useNow(60_000);
+  const [side, setSide] = useState<Side | null>(null);
+  const [step, setStep] = useState<"phone" | "code" | "check" | "other-side">("phone");
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
-  const [step, setStep] = useState<"phone" | "code" | "linked-check">("phone");
+  const [texted, setTexted] = useState(false); // did an SMS go out?
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ text: string; bad?: boolean } | null>(null);
+  const field = useRef<HTMLInputElement>(null);
 
-  const digits = phone.replace(/\D/g, "").replace(/^91(?=\d{10}$)/, "");
-  const fullPhone = `+91${digits}`;
+  const digits = phone.replace(/\D/g, "").replace(/^(91|0)(?=\d{10}$)/, "");
+  const pretty = `+91 ${digits.slice(0, 5)} ${digits.slice(5)}`;
+
+  // Sent here from an admin page (?next=/counter): no need to ask which side.
+  useEffect(() => {
+    const next = new URLSearchParams(window.location.search).get("next") ?? "";
+    if (PAGES.admin.includes(next)) setSide("admin");
+  }, []);
+  useEffect(() => field.current?.focus(), [side, step]);
+
+  function phoneOk(): boolean {
+    if (/^[6-9]\d{9}$/.test(digits)) return true;
+    setMessage({ text: "Please type your 10-digit mobile number.", bad: true });
+    return false;
+  }
+
+  function haveCode() {
+    if (!phoneOk()) return;
+    setTexted(false);
+    setCode("");
+    setStep("code");
+    setMessage(null);
+  }
 
   async function sendCode() {
-    if (digits.length !== 10) {
-      setMessage("Please enter your 10-digit mobile number.");
-      return;
-    }
+    if (!phoneOk()) return;
     setBusy(true);
     setMessage(null);
     try {
-      const { error } = await browserSupabase().auth.signInWithOtp({ phone: fullPhone });
-      if (error) {
-        setMessage(
-          isAuthRetryableFetchError(error)
-            ? "No connection. Please check the internet and try again."
-            : sendProblem(error.code),
-        );
-        return;
+      const { error } = await browserSupabase().auth.signInWithOtp({ phone: `+91${digits}` });
+      if (error && isAuthRetryableFetchError(error)) return setMessage({ text: OFFLINE, bad: true });
+      if (error?.code === "over_sms_send_rate_limit" || error?.code === "over_request_rate_limit") {
+        return setMessage({ text: "Too many tries. Please wait a minute, then ask for a new code.", bad: true });
       }
       setCode("");
+      setTexted(!error);
       setStep("code");
-      setMessage("We've sent a fresh 6-digit code. It works for a few minutes only.");
+      setMessage(
+        error
+          ? { text: "We can't text this number right now. Ask the mess office for a login code and type it here." }
+          : { text: "We've texted you a fresh code. It works for a few minutes only." },
+      );
     } catch (e) {
-      setMessage(e instanceof Error ? e.message : "Couldn't reach the login service.");
+      setMessage({ text: e instanceof Error ? e.message : OFFLINE, bad: true });
     } finally {
       setBusy(false);
     }
   }
 
-  /** After a good code: are you a student, the manager, or not on the list? */
-  async function whereToGo() {
+  /** After a good code: open the side they chose, if they belong there. */
+  async function enter(chosen: Side) {
     const supabase = browserSupabase();
     const { data: s } = await supabase.auth.getSession();
     const userId = s.session?.user.id;
@@ -70,128 +96,164 @@ export default function LoginPage() {
     if (userId && previous && previous.userId !== userId) clearPersonalData(); // a different person used this phone
     const { data, error } = await supabase.rpc("whoami");
     if (error || !data) {
-      setStep("linked-check");
-      setMessage("You're logged in, but we couldn't reach the hostel list. Please try again.");
+      setStep("check");
+      setMessage({ text: "You're logged in, but we couldn't reach the hostel list. Please try again.", bad: true });
       return;
     }
     const who = data as { student_id: string | null; manager: boolean };
     if (userId) saveIdentity({ userId, studentId: who.student_id, manager: who.manager });
-    if (who.student_id) router.replace(nextPage("/"));
-    else if (who.manager) router.replace(nextPage("/manager"));
-    else {
+    const allowed = { student: !!who.student_id, admin: who.manager };
+    if (allowed[chosen]) {
+      router.replace(nextPage(chosen));
+    } else if (allowed.student || allowed.admin) {
+      setStep("other-side");
+      setMessage(null);
+    } else {
       await supabase.auth.signOut().catch(() => {});
+      clearPersonalData();
       setStep("phone");
-      setMessage("Your number isn't on the hostel list yet. Please ask the mess office to add it.");
+      setMessage({ text: "This number isn't on the hostel list yet. Please ask the mess office to add it.", bad: true });
     }
+  }
+
+  /** null = logged in, otherwise what to tell the person */
+  async function officeCode(): Promise<string | null> {
+    const res = await fetch("/api/login/code", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phone: digits, code }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const body = (await res.json().catch(() => ({}))) as { ticket?: string; message?: string };
+    if (!res.ok || !body.ticket) return body.message ?? "That code didn't work.";
+    const { error } = await browserSupabase().auth.verifyOtp({ token_hash: body.ticket, type: "magiclink" });
+    return error ? "The code was right, but logging in failed. Please ask the mess office for a new code." : null;
+  }
+  async function smsCode(): Promise<string | null> {
+    const { error } = await browserSupabase().auth.verifyOtp({ phone: `+91${digits}`, token: code, type: "sms" });
+    if (error && isAuthRetryableFetchError(error)) return OFFLINE;
+    return error ? "That code didn't work. It may be wrong or old. Ask for a new one." : null;
   }
 
   async function verify() {
     setBusy(true);
     setMessage(null);
     try {
-      const { error } = await browserSupabase().auth.verifyOtp({ phone: fullPhone, token: code.trim(), type: "sms" });
-      if (error) {
-        setMessage(
-          isAuthRetryableFetchError(error)
-            ? "No answer from the server. Please try again. If the code isn't accepted then, ask for a new one."
-            : "That code didn't work. It may be wrong or expired: ask for a new one.",
-        );
-        return;
-      }
-      await whereToGo();
+      // The person can't be expected to know which kind of code they hold: try both.
+      const [first, second] = texted ? [smsCode, officeCode] : [officeCode, smsCode];
+      const problem = await first();
+      if (problem && (await second())) return setMessage({ text: problem, bad: true });
+      await enter(side!);
     } catch {
-      setMessage("No connection. Please check the internet and try again.");
+      setMessage({ text: OFFLINE, bad: true });
     } finally {
       setBusy(false);
     }
   }
 
-  async function tryAgain() {
+  async function checkAgain(chosen: Side) {
     setBusy(true);
-    setMessage(null);
     try {
-      await whereToGo();
+      await enter(chosen);
+    } catch {
+      setMessage({ text: OFFLINE, bad: true });
     } finally {
       setBusy(false);
     }
   }
+
+  const back = () => {
+    setMessage(null);
+    if (step === "phone") setSide(null);
+    else setStep("phone");
+  };
+  const other: Side = side === "admin" ? "student" : "admin";
 
   return (
-    <Shell title="Pashmina" subtitle="hostel mess, calmly" hideNav>
-      <div className="card">
-        <h2 style={{ marginTop: 0 }}>Log in</h2>
-        {step === "phone" && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              sendCode();
-            }}
-          >
-            <label htmlFor="phone">Mobile number</label>
-            <input
-              id="phone"
-              inputMode="numeric"
-              autoComplete="tel-national"
-              placeholder="98765 43210"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-            />
-            <p className="note">We&apos;ll text you a one-time code. A new code every time you log in.</p>
-            <button type="submit" disabled={busy}>
-              {busy ? "Sending…" : "Send code"}
+    <main className="door">
+      <header className="sky" data-sky={now ? skyNow(now).sky : "night"}>
+        <div className="sky-in">
+          <h1>Pashmina</h1>
+          <p>Your hostel mess. Skip what you won&apos;t eat, pay for what you do.</p>
+        </div>
+        <DayWeave meals={THREADS} />
+      </header>
+      <div className="shell bare" style={{ width: "100%" }}>
+        {!side ? (
+          <div className="who">
+            <button type="button" onClick={() => setSide("student")}>
+              <span className="badge" data-meal="breakfast"><Icon name="meals" /></span>
+              <span className="grow">
+                <b>Student</b>
+                <span className="sub">Book or skip meals, show your pass</span>
+              </span>
+              <Icon name="right" />
             </button>
-          </form>
-        )}
-        {step === "code" && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (code.length === 6) verify();
-            }}
-          >
-            <label htmlFor="code">6-digit code sent to +91 {digits}</label>
-            <input
-              id="code"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              maxLength={6}
-              value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
-              autoFocus
-            />
-            <div className="row" style={{ marginTop: 12 }}>
-              <button type="submit" disabled={busy || code.length !== 6}>
-                {busy ? "Checking…" : "Log in"}
+            <button type="button" onClick={() => setSide("admin")}>
+              <span className="badge" data-meal="dinner"><Icon name="scan" /></span>
+              <span className="grow">
+                <b>Admin</b>
+                <span className="sub">Scan passes, set the menu, manage people</span>
+              </span>
+              <Icon name="right" />
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="bar" style={{ borderBottom: 0, marginBottom: 0 }}>
+              <button type="button" className="icon-button" onClick={back} aria-label="Back" disabled={busy}>
+                <Icon name="back" />
               </button>
-              <button type="button" className="soft" onClick={sendCode} disabled={busy}>
-                Send a new code
-              </button>
-              <button
-                type="button"
-                className="link-button"
-                onClick={() => {
-                  setStep("phone");
-                  setCode("");
-                  setMessage(null);
-                }}
-                disabled={busy}
-              >
-                Change number
-              </button>
+              <h1>{side === "admin" ? "Admin login" : "Student login"}</h1>
             </div>
-          </form>
-        )}
-        {step === "linked-check" && (
-          <button type="button" onClick={tryAgain} disabled={busy}>
-            {busy ? "Checking…" : "Try again"}
-          </button>
+            {step === "phone" && (
+              <form onSubmit={(e) => { e.preventDefault(); sendCode(); }}>
+                <label htmlFor="phone">Mobile number</label>
+                <input ref={field} id="phone" type="tel" inputMode="numeric" autoComplete="tel-national" placeholder="98765 43210" value={phone} onChange={(e) => setPhone(e.target.value)} />
+                <button type="submit" className="wide" disabled={busy} style={{ marginTop: 16 }}>
+                  {busy ? "Sending…" : "Text me a code"}
+                </button>
+                <button type="button" className="soft wide" disabled={busy} style={{ marginTop: 10 }} onClick={haveCode}>
+                  <Icon name="key" size={20} />
+                  I have a code from the mess office
+                </button>
+              </form>
+            )}
+            {step === "code" && (
+              <form onSubmit={(e) => { e.preventDefault(); if (code.length === 6) verify(); }}>
+                <label htmlFor="code">6-digit code for {pretty}</label>
+                <input ref={field} id="code" className="code-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} />
+                <button type="submit" className="wide" disabled={busy || code.length !== 6} style={{ marginTop: 16 }}>
+                  {busy ? "Checking…" : "Log in"}
+                </button>
+                {texted && (
+                  <button type="button" className="soft wide" style={{ marginTop: 10 }} onClick={sendCode} disabled={busy}>
+                    Text me a new code
+                  </button>
+                )}
+              </form>
+            )}
+            {step === "check" && (
+              <button type="button" className="wide" onClick={() => checkAgain(side)} disabled={busy}>
+                {busy ? "Checking…" : "Try again"}
+              </button>
+            )}
+            {step === "other-side" && (
+              <>
+                <p>{side === "admin" ? "This number is a student's, not an admin's." : "This number is an admin's, not a student's."}</p>
+                <button type="button" className="wide" style={{ marginTop: 16 }} onClick={() => { setSide(other); checkAgain(other); }} disabled={busy}>
+                  Go to the {other} side
+                </button>
+              </>
+            )}
+          </>
         )}
         {message && (
-          <p className="note" role="status">
-            {message}
+          <p className={`note ${message.bad ? "bad" : ""}`} role="status" style={{ marginTop: 16 }}>
+            {message.text}
           </p>
         )}
       </div>
-    </Shell>
+    </main>
   );
 }

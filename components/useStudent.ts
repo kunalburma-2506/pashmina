@@ -175,6 +175,12 @@ export function dayName(date: string): string {
   );
 }
 
+/** The same, for the middle of a sentence: "today", "tomorrow", "Thu, 24 Dec". */
+export function dayInText(date: string): string {
+  const name = dayName(date);
+  return name === "Today" || name === "Tomorrow" ? name.toLowerCase() : name;
+}
+
 /** Call fn up to `tries` times when the network fails, waiting a little longer each time. */
 export async function withRetry<T>(fn: () => Promise<T>, tries = 3): Promise<T> {
   let lastError: unknown;

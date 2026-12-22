@@ -1,12 +1,15 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import QRCode from "qrcode";
-import NotLinked from "@/components/NotLinked";
 import Shell, { StatusNote } from "@/components/Shell";
 import { fetchPass, prefetchPasses, savedPass, savedPassesForDay, type SavedPass } from "@/components/passes";
+import { qrOptions } from "@/components/PassSheet";
+import { studentGate } from "@/components/StudentGate";
+import { useMealTimes } from "@/components/useMealTimes";
 import { loadIdentity, NeedsLogin } from "@/components/session";
 import { useMeals } from "@/components/useMeals";
-import { dayName, useIstToday, useStudent } from "@/components/useStudent";
+import { useIstToday, useStudent } from "@/components/useStudent";
+import { mealForNow } from "@/lib/serving";
 
 interface PassRow {
   mealId: string;
@@ -14,8 +17,6 @@ interface PassRow {
   date: string;
   pass: SavedPass | null;
 }
-
-const qrOptions = { margin: 1, width: 480, color: { dark: "#4A2C2A", light: "#FFFAF2" } };
 
 /** Passes saved on this phone for a day, as rows (no network needed). */
 function savedRows(studentId: string, date: string): PassRow[] {
@@ -26,9 +27,10 @@ function savedRows(studentId: string, date: string): PassRow[] {
 // it shows at the counter with no signal, straight away, even if the login expired.
 export default function PassPage() {
   const student = useStudent();
-  const { supabase, studentId, ready, offline: startedOffline, problem, retry } = student;
+  const { supabase, studentId } = student;
   const today = useIstToday();
   const { meals, loaded, live, offline } = useMeals(student, today, today);
+  const times = useMealTimes(supabase, live);
   const [rows, setRows] = useState<PassRow[]>([]);
   const [qr, setQr] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<string | null>(null);
@@ -86,23 +88,14 @@ export default function PassPage() {
   }
 
   const hasSaved = rows.some((r) => r.pass);
-  if (ready && problem && !studentId && !hasSaved) {
-    return (
-      <Shell title="Meal Pass" supabase={supabase}>
-        <StatusNote offline={startedOffline} problem={problem} retry={retry} supabase={supabase} />
-      </Shell>
-    );
-  }
-  if (ready && !studentId && !problem && !hasSaved) {
-    return (
-      <Shell title="Meal Pass">
-        <NotLinked supabase={supabase} />
-      </Shell>
-    );
-  }
+  const gate = hasSaved ? null : studentGate(student, "Today's passes");
+  if (gate) return gate;
+  // The pass needed now comes first.
+  const now = mealForNow(times, rows.map((r) => r.type));
+  const sorted = [...rows].sort((a, b) => Number(b.type === now) - Number(a.type === now));
 
   return (
-    <Shell title="Meal Pass" subtitle={dayName(today)} supabase={supabase}>
+    <Shell title="Today's passes" back="/meals">
       <p className="note">Show this at the counter. Once it&apos;s saved, it works even with no signal.</p>
       <StatusNote offline={offline} problem={null} />
       {message && <p className="note bad">{message}</p>}
@@ -110,12 +103,12 @@ export default function PassPage() {
       {loaded && rows.length === 0 && (
         <p className="note">{offline ? "No pass is saved on this phone for today. Connect once to get it." : "No meals for you today."}</p>
       )}
-      {rows.map((row) => (
-        <div key={row.mealId} className="card" style={{ textAlign: "center" }}>
-          <h2 style={{ marginTop: 0, textTransform: "capitalize" }}>{row.type}</h2>
+      {sorted.map((row) => (
+        <div key={row.mealId} className="card" data-meal={row.type} style={{ textAlign: "center" }}>
+          <h2 className="type" style={{ marginTop: 0, color: "var(--thread)" }}>{row.type}</h2>
           {qr[row.mealId] ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img className="qr" src={qr[row.mealId]} alt={`Meal Pass QR code for ${row.type}`} />
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <div className="qr-box"><img className="qr" src={qr[row.mealId]} alt={`Meal Pass QR code for ${row.type}`} /></div>
           ) : (
             <button type="button" onClick={() => getPass(row)} disabled={!live || busyMeal === row.mealId}>
               {busyMeal === row.mealId ? "Getting pass…" : "Get pass"}

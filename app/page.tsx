@@ -1,28 +1,43 @@
 "use client";
 import { useEffect, useState } from "react";
-import NotLinked from "@/components/NotLinked";
-import Shell, { StatusNote, Toast, useToast } from "@/components/Shell";
-import { isOpen, menuText, updateCachedStatus, type MealWithStatus } from "@/components/meals";
-import { forgetPass, prefetchPasses, pruneOldPasses } from "@/components/passes";
+import Link from "next/link";
+import DayWeave from "@/components/DayWeave";
+import Icon, { mealIcon } from "@/components/Icon";
+import { closing, mealState, SkipOrBook } from "@/components/MealCard";
+import { isOpen, menuText, type MealWithStatus } from "@/components/meals";
+import { prefetchPasses, pruneOldPasses } from "@/components/passes";
+import PassSheet from "@/components/PassSheet";
+import { loadIdentity } from "@/components/session";
+import { StatusNote, Toast, useToast } from "@/components/Shell";
+import Sky from "@/components/Sky";
+import { studentGate } from "@/components/StudentGate";
+import { useBooking } from "@/components/useBooking";
 import { useMeals } from "@/components/useMeals";
-import { dayName, istDate, istTime, newTapKey, useIstToday, useStudent, withRetry } from "@/components/useStudent";
-import { reasonText, type RefuseReason } from "@/lib/rules/booking";
+import { useMealTimes } from "@/components/useMealTimes";
+import { useNow } from "@/components/useNow";
+import { firstName, useProfile } from "@/components/useProfile";
+import { dayInText, dayName, istDate, useIstToday, useStudent } from "@/components/useStudent";
+import { isServing, nextMeal, timeRange } from "@/lib/serving";
 
-type RpcResult = { ok: true; status: string } | { ok: false; reason: RefuseReason | "not_linked" | "bad_key" | "bad_status" };
-
-// Today: every meal is on by default. One tap skips it, another tap puts it back.
-export default function TodayPage() {
+// Student home: the next meal in one glance, then the rest of the day.
+export default function HomePage() {
   const student = useStudent();
-  const { supabase, studentId, ready, offline: startedOffline, problem, retry, checked } = student;
+  const { supabase, studentId, offline: startedOffline, checked } = student;
   const today = useIstToday();
-  const tomorrow = istDate(1);
-  const { meals, setMeals, loaded, live, offline, refresh } = useMeals(student, today, tomorrow);
-  const [plates, setPlates] = useState<number | null>(null);
-  const [pending, setPending] = useState<Set<string>>(new Set());
+  const list = useMeals(student, today, istDate(1));
+  const { meals, loaded, live, offline } = list;
   const [toast, say] = useToast();
+  const { pending, choose } = useBooking(student, list, say);
+  const times = useMealTimes(supabase, live);
+  const { profile } = useProfile(supabase, !!studentId && !startedOffline);
+  const now = useNow();
+  const [plates, setPlates] = useState<number | null>(null);
+  const [pass, setPass] = useState<MealWithStatus | null>(null);
+  const [alsoAdmin, setAlsoAdmin] = useState(false);
 
   // Online: get passes onto the phone now, before the student reaches the counter.
   useEffect(() => {
+    setAlsoAdmin(!!loadIdentity()?.manager);
     if (!supabase || !studentId || !live) return;
     pruneOldPasses(studentId, istDate(-1));
     prefetchPasses(supabase, studentId, meals);
@@ -40,127 +55,105 @@ export default function TodayPage() {
     };
   }, [supabase, studentId, startedOffline, today, checked]);
 
-  async function toggle(meal: MealWithStatus) {
-    if (!supabase || !studentId || pending.has(meal.id)) return;
-    const wanted = meal.status === "skipped" ? "booked" : "skipped";
-    const before = meal.status;
-    const show = (status: MealWithStatus["status"]) => setMeals((ms) => ms.map((m) => (m.id === meal.id ? { ...m, status } : m)));
-    const saved = () => {
-      show(wanted);
-      updateCachedStatus(studentId, meal.id, wanted);
-      if (wanted === "skipped") forgetPass(studentId, meal.id);
-      else prefetchPasses(supabase, studentId, [{ ...meal, status: wanted }]);
-    };
-    const doneText = wanted === "skipped" ? `Skipped. You can undo till ${istTime(meal.cutoff_at)}.` : `${cap(meal.type)} is on for you.`;
-    const key = newTapKey(); // same key on every retry, so a retry can't double-apply
-    setPending((p) => new Set(p).add(meal.id)); // one change at a time per meal
-    // Optimistic UI: show the change at once, put it back if the server says no.
-    show(wanted);
-    say(doneText);
-    try {
-      const result = await withRetry(async () => {
-        const { data, error } = await supabase.rpc("set_booking", { p_meal_id: meal.id, p_status: wanted, p_key: key });
-        if (error) throw error;
-        return data as RpcResult;
-      });
-      if (!result.ok) {
-        show(before);
-        say(reasonText[result.reason as keyof typeof reasonText] ?? "That didn't work. Please try again.");
-      } else {
-        saved();
-      }
-    } catch {
-      // No answer arrived. The change may still have been saved, so ask instead of guessing.
-      say("Couldn't confirm that. Checking…");
-      const r = await refresh();
-      const now = r.live ? r.meals.find((m) => m.id === meal.id)?.status : undefined;
-      if (now === wanted) {
-        saved();
-        say(doneText);
-      } else if (now) {
-        say("That didn't go through, so nothing changed. Please try again.");
-      } else {
-        // refresh() has put the saved copy (the old status) on screen, or a newer list.
-        say("No connection, so we can't tell if that was saved. The real status will show once you're back online.");
-      }
-    } finally {
-      setPending((p) => {
-        const next = new Set(p);
-        next.delete(meal.id);
-        return next;
-      });
-    }
-  }
+  const gate = studentGate(student, "Pashmina");
+  if (gate) return gate;
 
-  if (ready && problem && !studentId) {
-    return (
-      <Shell title="Pashmina" supabase={supabase}>
-        <StatusNote offline={startedOffline} problem={problem} retry={retry} supabase={supabase} />
-      </Shell>
-    );
-  }
-  if (ready && !studentId) {
-    return (
-      <Shell title="Pashmina">
-        <NotLinked supabase={supabase} />
-      </Shell>
-    );
-  }
-
-  const days = [...new Set(meals.map((m) => m.date))];
+  const todays = meals.filter((m) => m.date === today);
+  const tomorrows = meals.filter((m) => m.date !== today);
+  const timeOf = (type: string) => times.find((t) => t.type === type);
+  const nextType = now ? nextMeal(times, todays.map((m) => m.type), now) : null;
+  const next = todays.find((m) => m.type === nextType) ?? (now ? tomorrows[0] : undefined);
+  const nextTime = next && timeOf(next.type);
+  const serving = !!nextTime && next.date === today && !!now && isServing(nextTime, now);
+  // After the last meal the list shows tomorrow, so there's always something to plan.
+  const rest = (next && next.date !== today ? tomorrows : todays).filter((m) => m.id !== next?.id);
 
   return (
-    <Shell title="Pashmina" subtitle="meals on, unless you skip" supabase={supabase}>
-      {plates !== null && plates > 0 && (
-        <div className="card plates">
-          <b>{plates}</b>
-          <span>plates saved in your hostel this month, because people skipped early. Thank you.</span>
+    <main>
+      <Sky hostel={profile?.student?.hostel} name={firstName(profile?.student?.name)} fullName={profile?.student?.name} profileHref="/me">
+        <DayWeave meals={next && next.date !== today ? tomorrows : todays} />
+      </Sky>
+      <div className="shell">
+        {next && (
+          <section className="next" data-meal={next.type} aria-label="Next meal">
+            <div className="next-top">
+              <span>{serving ? "Being served now" : `Next, ${dayInText(next.date)}`}</span>
+              <span className={`chip ${mealState(next).tone}`}>{mealState(next).text}</span>
+            </div>
+            <div className="big type">{next.type}</div>
+            <p className="menu-line">{menuText(next)}</p>
+            <p className="note">
+              {nextTime && timeRange(nextTime)}
+              {isOpen(next) && next.status !== "consumed" && `. Change till ${closing(next)}.`}
+            </p>
+            {isOpen(next) && next.status !== "consumed" && (
+              <SkipOrBook meal={next} busy={pending.has(next.id)} disabled={!live || pending.has(next.id)} onChoose={(w) => choose(next, w)} />
+            )}
+            {next.status === "booked" && next.date === today && (
+              <button type="button" className={`wide meal-pass ${isOpen(next) ? "line" : ""}`} onClick={() => setPass(next)}>
+                <Icon name="qr" size={22} />
+                Show my pass
+              </button>
+            )}
+          </section>
+        )}
+        <StatusNote offline={offline} problem={null} />
+        {!loaded && meals.length === 0 && <p className="note" style={{ marginTop: 20 }}>Weaving your day…</p>}
+        {loaded && meals.length === 0 && (
+          <p className="note" style={{ marginTop: 20 }}>{offline ? "Nothing is saved on this phone yet. Connect once to load the menu." : "The mess hasn't listed any meals yet."}</p>
+        )}
+
+        <div className="pills">
+          <Link className="pill" href="/loom">
+            <Icon name="week" size={21} />
+            Plan my week
+          </Link>
+          <Link className="pill" href="/history">
+            <Icon name="history" size={21} />
+            Booking history
+          </Link>
+          {alsoAdmin && (
+            <Link className="pill" href="/manager">
+              <Icon name="swap" size={21} />
+              Admin side
+            </Link>
+          )}
         </div>
-      )}
-      <StatusNote offline={offline} problem={null} />
-      {!loaded && meals.length === 0 && <p className="note">Weaving your week…</p>}
-      {loaded && meals.length === 0 && (
-        <p className="note">{offline ? "Nothing is saved on this phone yet. Connect once to load the menu." : "No meals listed yet for today or tomorrow."}</p>
-      )}
 
-      {days.map((day) => (
-        <section key={day}>
-          <h2>{dayName(day)}</h2>
-          {meals
-            .filter((m) => m.date === day)
-            .map((meal) => {
-              const open = isOpen(meal);
-              const skipped = meal.status === "skipped";
-              const busy = pending.has(meal.id);
-              return (
-                <div key={meal.id} className={`card meal ${skipped ? "skipped" : ""}`}>
-                  <div className="what">
-                    <div className="type">{meal.type}</div>
-                    <div className="menu">{menuText(meal)}</div>
-                    <div className="cutoff">
-                      {meal.status === "consumed" ? "Eaten" : open ? `Change till ${istTime(meal.cutoff_at)}` : "Closed for changes"}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className={skipped ? "saffron" : "soft"}
-                    disabled={!open || !live || meal.status === "consumed" || busy}
-                    onClick={() => toggle(meal)}
-                    aria-pressed={skipped}
-                    aria-label={`${skipped ? "Put back" : "Skip"} ${meal.type} on ${dayName(meal.date)}`}
-                  >
-                    {busy ? "Saving…" : skipped ? "Put back" : "Skip"}
-                  </button>
-                </div>
-              );
-            })}
-        </section>
-      ))}
+        {rest.length > 0 && (
+          <>
+            <h2>{next && next.date !== today ? "Tomorrow" : "Today"}</h2>
+            <ul className="list">
+              {rest.map((m) => {
+                const t = timeOf(m.type);
+                return (
+                  <li key={m.id}>
+                    <Link className="item" href={m.date === today ? "/meals" : "/meals#tomorrow"}>
+                      <span className="badge" data-meal={m.type}>
+                        <Icon name={mealIcon(m.type)} />
+                      </span>
+                      <span className="grow">
+                        <span className="type">{m.type}</span>
+                        <span className="sub" style={{ display: "block" }}>{t && timeRange(t)}</span>
+                      </span>
+                      <span className={`chip ${mealState(m).tone}`}>{mealState(m).text}</span>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          </>
+        )}
+
+        {plates !== null && plates > 0 && (
+          <div className="card plates">
+            <b>{plates}</b>
+            <span>{plates === 1 ? "plate" : "plates"} of food saved in your hostel this month, because people skipped in time.</span>
+          </div>
+        )}
+      </div>
+      <PassSheet meal={pass} studentId={studentId} supabase={supabase} when={pass ? `${dayName(pass.date)}, ${timeOf(pass.type) ? timeRange(timeOf(pass.type)!) : ""}` : ""} onClose={() => setPass(null)} />
       <Toast text={toast} />
-    </Shell>
+    </main>
   );
-}
-
-function cap(s: string) {
-  return s.charAt(0).toUpperCase() + s.slice(1);
 }

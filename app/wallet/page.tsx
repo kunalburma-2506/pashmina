@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import NotLinked from "@/components/NotLinked";
 import Shell, { StatusNote, Toast, useToast } from "@/components/Shell";
+import { studentGate } from "@/components/StudentGate";
 import { apiFetch, loadIdentity, NeedsLogin } from "@/components/session";
 import { dayName, istDate, istTime, useStudent } from "@/components/useStudent";
 import { rupees, threadSteps, type TxStatus } from "@/lib/rules/wallet";
@@ -67,7 +67,8 @@ function asOf(iso: string): string {
 
 // Wallet + Ledger Thread: every rupee shows plainly where it is.
 export default function WalletPage() {
-  const { supabase, studentId, ready, offline, problem, retry, checked } = useStudent();
+  const student = useStudent();
+  const { supabase, studentId, offline, retry, checked } = student;
   const [shown, setShown] = useState<{ studentId: string; view: WalletView | null } | null>(null);
   // Never someone else's numbers, if another person used this phone before.
   const view = shown && (!studentId || shown.studentId === studentId) ? shown.view : null;
@@ -194,7 +195,7 @@ export default function WalletPage() {
         name: "Pashmina",
         description: "Mess wallet top-up",
         timeout: 15 * 60, // the payment page closes itself after 15 minutes
-        theme: { color: "#A23B2A" },
+        theme: { color: "#4C5FE8" },
         handler: async (r) => {
           say("Payment received. Checking with the bank…");
           const paid = await recheck(r);
@@ -210,23 +211,11 @@ export default function WalletPage() {
     }
   }
 
-  if (ready && problem && !studentId) {
-    return (
-      <Shell title="Wallet" supabase={supabase}>
-        <StatusNote offline={offline} problem={problem} retry={retry} supabase={supabase} />
-      </Shell>
-    );
-  }
-  if (ready && !studentId) {
-    return (
-      <Shell title="Wallet">
-        <NotLinked supabase={supabase} />
-      </Shell>
-    );
-  }
+  const gate = studentGate(student, "Wallet");
+  if (gate) return gate;
 
   return (
-    <Shell title="Wallet" subtitle="the Ledger Thread" supabase={supabase}>
+    <Shell title="Wallet">
       <StatusNote offline={offline} problem={null} />
       {needsLogin && (
         <p className="note bad">
@@ -244,19 +233,19 @@ export default function WalletPage() {
       <div className="card">
         <div className="note">Balance{status === "checking" && view ? ` as of ${asOf(view.savedAt)}, checking…` : ""}</div>
         <div className="balance">{view ? rupees(view.balance) : stale ? "–" : "…"}</div>
-        <div className="row">
+        <div className="row even">
           {[20000, 50000, 100000].map((p) => (
-            <button key={p} type="button" className="saffron" disabled={busy || offline || status !== "live"} onClick={() => topUp(p)}>
+            <button key={p} type="button" className="soft" disabled={busy || offline || status !== "live"} onClick={() => topUp(p)}>
               Add {rupees(p)}
             </button>
           ))}
         </div>
-        <p className="note">
+        <p className="note" style={{ marginTop: 14 }}>
           Payments open in Razorpay&apos;s own secure page (test mode). Pashmina never sees your card or bank details.
         </p>
       </div>
 
-      <h2>Ledger Thread</h2>
+      <h2>Where your money went</h2>
       {view && view.txs.length === 0 && <p className="note">Nothing yet. Your top-ups and meal charges will appear here.</p>}
       {view && view.txs.length > 0 && (
         <div className="card">

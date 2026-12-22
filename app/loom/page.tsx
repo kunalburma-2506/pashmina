@@ -1,9 +1,10 @@
 "use client";
 import { useState } from "react";
-import NotLinked from "@/components/NotLinked";
+import Icon, { mealIcon } from "@/components/Icon";
 import Shell, { StatusNote, Toast, useToast } from "@/components/Shell";
 import { isOpen, updateCachedStatus } from "@/components/meals";
 import { forgetPass, prefetchPasses } from "@/components/passes";
+import { studentGate } from "@/components/StudentGate";
 import { useMeals } from "@/components/useMeals";
 import { dayName, istDate, newTapKey, useIstToday, useStudent, withRetry } from "@/components/useStudent";
 import { reasonText, type RefuseReason } from "@/lib/rules/booking";
@@ -11,11 +12,17 @@ import { reasonText, type RefuseReason } from "@/lib/rules/booking";
 const TYPES = ["breakfast", "lunch", "snacks", "dinner"];
 type BulkResult = { meal_id: string; ok: boolean; status?: string; reason?: RefuseReason }[];
 
+/** "Today", "Tmrw", "Thu 24" */
+const shortDay = (day: string) => {
+  const name = dayName(day);
+  return name === "Tomorrow" ? "Tmrw" : name.replace(/^(\w+), (\d+) .*$/, "$1 $2");
+};
+
 // The Loom: the whole week as a grid. Pick many meals, skip them in one tap.
 // Booking rule 6: each meal is checked against its own cutoff.
 export default function LoomPage() {
   const student = useStudent();
-  const { supabase, studentId, ready, offline: startedOffline, problem, retry } = student;
+  const { supabase, studentId } = student;
   const today = useIstToday();
   const { meals, loaded, live, offline, refresh } = useMeals(student, today, istDate(6));
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -38,7 +45,7 @@ export default function LoomPage() {
     setReport([]);
     const ids = [...picked];
     const key = newTapKey();
-    const doneText = (n: number) => `${status === "skipped" ? "Skipped" : "Put back"} ${n} meal${n === 1 ? "" : "s"}.`;
+    const doneText = (n: number) => `${status === "skipped" ? "Skipped" : "Booked"} ${n} meal${n === 1 ? "" : "s"}.`;
     // The NEW statuses, so meals just put back get their passes.
     const reload = async () => {
       const fresh = await refresh();
@@ -88,28 +95,16 @@ export default function LoomPage() {
     }
   }
 
-  if (ready && problem && !studentId) {
-    return (
-      <Shell title="The Loom" supabase={supabase}>
-        <StatusNote offline={startedOffline} problem={problem} retry={retry} supabase={supabase} />
-      </Shell>
-    );
-  }
-  if (ready && !studentId) {
-    return (
-      <Shell title="The Loom">
-        <NotLinked supabase={supabase} />
-      </Shell>
-    );
-  }
+  const gate = studentGate(student, "Plan my week");
+  if (gate) return gate;
 
   const days = [...new Set(meals.map((m) => m.date))];
 
   return (
-    <Shell title="The Loom" subtitle="plan your week" supabase={supabase}>
-      <p className="note">Going home for the weekend? Tap the meals you&apos;ll miss, then skip them all at once.</p>
+    <Shell title="Plan my week" back="/meals">
+      <p className="note">Going home? Tap the meals you&apos;ll miss, then skip them all in one go.</p>
       <StatusNote offline={offline} problem={null} />
-      {!loaded && meals.length === 0 && <p className="note">Weaving your week…</p>}
+      {!loaded && meals.length === 0 && <p className="note">Loading your week…</p>}
       {loaded && meals.length === 0 && (
         <p className="note">{offline ? "Nothing is saved on this phone yet. Connect once to load the week." : "No meals listed for this week yet."}</p>
       )}
@@ -120,8 +115,9 @@ export default function LoomPage() {
               <tr>
                 <th />
                 {TYPES.map((t) => (
-                  <th key={t} scope="col">
-                    {t}
+                  <th key={t} scope="col" data-meal={t} aria-label={t}>
+                    <Icon name={mealIcon(t)} size={22} />
+                    <span className="type">{t === "breakfast" ? "Brkfst" : t}</span>
                   </th>
                 ))}
               </tr>
@@ -130,7 +126,7 @@ export default function LoomPage() {
               {days.map((day) => (
                 <tr key={day}>
                   <th scope="row" className="day">
-                    {dayName(day)}
+                    {shortDay(day)}
                   </th>
                   {TYPES.map((t) => {
                     const meal = meals.find((m) => m.date === day && m.type === t);
@@ -141,7 +137,7 @@ export default function LoomPage() {
                       .filter(Boolean)
                       .join(" ");
                     return (
-                      <td key={t}>
+                      <td key={t} data-meal={t}>
                         <button
                           type="button"
                           className={cls}
@@ -161,12 +157,12 @@ export default function LoomPage() {
           </table>
         </div>
       )}
-      <div className="row">
+      <div className="row even">
         <button type="button" onClick={() => apply("skipped")} disabled={busy || picked.size === 0 || !live}>
-          {busy ? "Saving…" : `Skip ${picked.size || ""} selected`}
+          {busy ? "Saving…" : picked.size ? `Skip ${picked.size} meal${picked.size === 1 ? "" : "s"}` : "Skip"}
         </button>
         <button type="button" className="soft" onClick={() => apply("booked")} disabled={busy || picked.size === 0 || !live}>
-          Put back selected
+          Book them again
         </button>
       </div>
       {report.length > 0 && (

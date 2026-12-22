@@ -9,16 +9,16 @@ export const dynamic = "force-static";
 
 const SCRIPT = String.raw`
 const CACHE = "pashmina-__BUILD__";
-const SHELL = ["/", "/loom", "/pass", "/wallet", "/login", "/counter", "/manager", "/manifest.webmanifest", "/icon.svg"];
+const SHELL = ["/", "/meals", "/loom", "/pass", "/history", "/wallet", "/me", "/login", "/counter", "/manager", "/menu", "/people", "/account", "/manifest.webmanifest", "/icon.svg"];
 const NAV_TIMEOUT_MS = 3000;
 const FETCH_TIMEOUT_MS = 30000;
 const BUILD_TAG = '<meta name="pashmina-build" content="__BUILD__"';
 
 const OFFLINE_PAGE =
   '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-  '<title>Pashmina: offline</title><body style="font-family:system-ui;background:#F6EFE4;color:#4A2C2A;padding:24px">' +
+  '<title>Pashmina: offline</title><body style="font-family:system-ui;background:#0D0F18;color:#F4F5FC;padding:24px">' +
   "<h1>You're offline</h1><p>This page isn't saved on this phone yet. Open it once while online, and it will work offline after that.</p>" +
-  '<p><a href="/pass">Open Meal Pass</a></p></body>';
+  '<p><a style="color:#A3AEFF" href="/pass">Open Meal Pass</a></p></body>';
 
 function okToSave(res) {
   return res && res.ok && res.type === "basic";

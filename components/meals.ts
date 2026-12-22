@@ -62,7 +62,7 @@ export async function loadMeals(
   try {
     const { data: meals, error } = await supabase
       .from("meals")
-      .select("id, date, type, cutoff_at, price_paise, closed, menu_items(name, diet_tag)")
+      .select("id, date, type, cutoff_at, price_paise, closed, menu_items(name, diet_tag, position)")
       .gte("date", from)
       .lte("date", to)
       .order("cutoff_at");
@@ -74,7 +74,7 @@ export async function loadMeals(
     if (bErr) throw bErr;
     const statusOf = new Map((bookings ?? []).map((b) => [b.meal_id as string, b.status as BookingStatus]));
     // Booking rule 1: no row means booked.
-    const result = ((meals ?? []) as MealRow[]).map((m) => ({ ...m, status: statusOf.get(m.id) ?? "booked" }));
+    const result = ((meals ?? []) as (MealRow & { menu_items: { position: number }[] })[]).map((m) => ({ ...m, menu_items: [...m.menu_items].sort((a, b) => a.position - b.position), status: statusOf.get(m.id) ?? "booked" }));
     // Save: replace this date range, keep other dates, forget anything before yesterday.
     const map = readCache(studentId);
     const yesterday = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date(Date.now() - 86_400_000));
@@ -102,5 +102,5 @@ export function isOpen(meal: { cutoff_at: string; closed: boolean }, now = Date.
 }
 
 export function menuText(meal: MealRow): string {
-  return meal.menu_items?.map((i) => i.name).join(", ") || "Menu coming soon";
+  return meal.menu_items?.map((i) => i.name).join(", ") || "Menu not added yet";
 }

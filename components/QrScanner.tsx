@@ -125,7 +125,7 @@ export default function QrScanner({ onCode, paused }: { onCode: (text: string) =
       {problem ? (
         <div className="scanner-problem">
           <p>{problem}</p>
-          <button type="button" className="saffron" onClick={() => setAttempt((a) => a + 1)}>
+          <button type="button" className="soft" onClick={() => setAttempt((a) => a + 1)}>
             Restart camera
           </button>
         </div>
