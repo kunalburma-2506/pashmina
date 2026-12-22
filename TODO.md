@@ -28,6 +28,14 @@
   - A save whose answer got lost is checked instead of saying "nothing changed"
   - A failed first offline save is tried again
   - Headcount always has the button to the counter
-- [ ] Try the app on a real phone over **https** (camera, offline Meal Pass).
+- [ ] Try the app on a real phone over **https**:
+  - [x] Manager login (test number) and the camera scan. Each pass worked once only.
+  - [ ] Counter in airplane mode: **not confirmed yet**. The last try on 22 Dec 2026
+        showed something unexpected; what it was isn't known. The same steps passed in a
+        phone-sized browser on the PC (pass text pasted, no camera).
+        To pass: green tick while offline, 1 waiting, then 0 after reconnecting,
+        and the scan is in the database.
+  - [ ] Run `npm run build` first, so the phone gets the new "couldn't text a code" message.
+        Then check that message on screen.
 - [ ] Razorpay **test** keys in `.env.local` to try top-ups.
 - [ ] A scheduler for `/api/cron/close-meals` (cutoff charges, next week's meals).
