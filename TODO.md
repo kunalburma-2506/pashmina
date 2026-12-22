@@ -39,7 +39,9 @@
         the PC too. Close old Pashmina tabs first; each test link has a new address.
 - [x] New look, a Student / Admin first page, profiles, booking history, menu editor,
       serving times, people and login codes, counter that follows the clock.
-- [ ] Try the new screens on a real phone.
+- [x] New screens on a real phone: they open, and a camera scan reached the database in 3 seconds.
+- [ ] A permanent https address (for example Vercel), so the camera and offline mode work
+      without this PC.
 - [ ] Before real people use it: `npm run head-admin <your number>`, then remove the test
       numbers in Supabase (their codes are public in the README).
 - [ ] Real SMS codes: needs a paid Twilio account (see README, "Real people and login codes").
