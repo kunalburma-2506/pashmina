@@ -88,7 +88,7 @@ export default function PassPage() {
   }
 
   const hasSaved = rows.some((r) => r.pass);
-  const gate = hasSaved ? null : studentGate(student, "Today's passes");
+  const gate = hasSaved && !student.paused ? null : studentGate(student, "Today's passes", { meals: true });
   if (gate) return gate;
   // The pass needed now comes first.
   const now = mealForNow(times, rows.map((r) => r.type));

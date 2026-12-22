@@ -23,12 +23,14 @@ export interface MealsState {
 }
 
 const RETRY_MS = 30_000;
+const STALE_MS = 60_000;
 
 export function useMeals(student: StudentState, from: string, to: string): MealsState {
   const { supabase, studentId, offline: studentOffline, checked, retry } = student;
   const [meals, setMeals] = useState<MealWithStatus[]>([]);
   const [answer, setAnswer] = useState<"none" | "live" | "saved">("none");
   const latest = useRef(0);
+  const loadedAt = useRef(0);
   // What to load right now. A save that started before midnight and ends after it calls
   // an old refresh(): it must still load the new day.
   const now = useRef({ from, to, studentOffline });
@@ -57,6 +59,7 @@ export function useMeals(student: StudentState, from: string, to: string): Meals
     if (mine === latest.current) {
       setMeals(r.meals);
       setAnswer(live ? "live" : "saved");
+      if (live) loadedAt.current = Date.now();
     }
     return { meals: r.meals, live };
   }, [supabase, studentId]);
@@ -64,6 +67,20 @@ export function useMeals(student: StudentState, from: string, to: string): Meals
   useEffect(() => {
     refresh();
   }, [refresh, studentOffline, from, to, checked]);
+
+  // Back on this screen after a while (phone unlocked, app reopened): the menu, a scan or
+  // a skip on another phone may have changed things.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && loadedAt.current && Date.now() - loadedAt.current > STALE_MS) refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [refresh]);
 
   // 3. Didn't work, although the login check did: check the login again (it may have
   // ended, e.g. logged out in another tab: then this goes to /login), now and until it

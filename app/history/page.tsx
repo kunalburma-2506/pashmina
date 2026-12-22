@@ -6,7 +6,7 @@ import Shell, { StatusNote } from "@/components/Shell";
 import { useMealTimes } from "@/components/useMealTimes";
 import { useNow } from "@/components/useNow";
 import { studentGate } from "@/components/StudentGate";
-import { dayName, istDate, istTime, useIstToday, useStudent } from "@/components/useStudent";
+import { dayInText, dayName, istDate, istTime, useIstToday, useStudent } from "@/components/useStudent";
 import { rupees } from "@/lib/rules/wallet";
 import { istMinutes, minutesOf, type MealTime } from "@/lib/serving";
 
@@ -32,6 +32,15 @@ const LOOK: Record<Kind, { text: string; tone: string }> = {
 function isOver(m: Past, today: string, times: MealTime[]): boolean {
   const t = times.find((x) => x.type === m.type);
   return m.date < today || (m.date === today && !!t && istMinutes() >= minutesOf(t.serve_to));
+}
+
+/** "Skipped at 9:00 pm", with the day when that wasn't the day of the meal */
+function skippedAt(m: Past): string {
+  if (!m.changed_at) return "Skipped";
+  const day = istDate(0, new Date(m.changed_at));
+  if (day === m.date) return `Skipped at ${istTime(m.changed_at)}`;
+  const name = dayInText(day);
+  return `Skipped ${name === "today" ? "" : "on "}${name}, ${istTime(m.changed_at)}`;
 }
 
 /** "2026-12" moved by n months */
@@ -148,7 +157,7 @@ export default function HistoryPage() {
                     <span className="grow">
                       <span className="type">{m.type}</span>
                       <span className="sub" style={{ display: "block" }}>
-                        {m.scanned_at ? `Scanned at ${istTime(m.scanned_at)}` : k === "skipped" ? (m.changed_at ? `Skipped at ${istTime(m.changed_at)}` : "Skipped") : k === "missed" ? "Booked, but no scan" : "Still to come"}
+                        {m.scanned_at ? `Scanned at ${istTime(m.scanned_at)}` : k === "skipped" ? skippedAt(m) : k === "missed" ? "Booked, but no scan" : "Still to come"}
                         {m.price_paise ? `, ${rupees(m.price_paise)}` : k === "skipped" ? ", free" : ""}
                       </span>
                     </span>

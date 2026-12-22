@@ -631,11 +631,12 @@ async function fetchConfig(client: SupabaseClient): Promise<CounterConfig> {
   const { data: hostelId, error } = await client.rpc("my_managed_hostel");
   if (error) throw new Error("Couldn't load the hostel. Check the internet and try again.");
   if (!hostelId) throw new Error("This login isn't an admin of the mess.");
-  const [{ data: hostel, error: hErr }, { data: times }] = await Promise.all([
+  const [{ data: hostel, error: hErr }, { data: times, error: tErr }] = await Promise.all([
     client.from("hostels").select("id, name").eq("id", hostelId).single(),
     client.from("meal_times").select("type, serve_from, serve_to").eq("hostel_id", hostelId),
   ]);
-  if (hErr) throw new Error("Couldn't load the hostel. Check the internet and try again.");
+  // Any part missing: keep the whole set-up saved before, never half of a new one.
+  if (hErr || tErr) throw new Error("Couldn't load the hostel. Check the internet and try again.");
   const today = istDate();
   const { data: meals, error: mErr } = await client
     .from("meals")

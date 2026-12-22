@@ -100,8 +100,8 @@ export default function LoginPage() {
       setMessage({ text: "You're logged in, but we couldn't reach the hostel list. Please try again.", bad: true });
       return;
     }
-    const who = data as { student_id: string | null; manager: boolean };
-    if (userId) saveIdentity({ userId, studentId: who.student_id, manager: who.manager });
+    const who = data as { student_id: string | null; active?: boolean | null; manager: boolean };
+    if (userId) saveIdentity({ userId, studentId: who.student_id, manager: who.manager, active: who.active ?? undefined });
     const allowed = { student: !!who.student_id, admin: who.manager };
     if (allowed[chosen]) {
       router.replace(nextPage(chosen));
@@ -139,10 +139,9 @@ export default function LoginPage() {
     setBusy(true);
     setMessage(null);
     try {
-      // The person can't be expected to know which kind of code they hold: try both.
-      const [first, second] = texted ? [smsCode, officeCode] : [officeCode, smsCode];
-      const problem = await first();
-      if (problem && (await second())) return setMessage({ text: problem, bad: true });
+      // The two kinds look different: 6 digits by SMS, 8 letters and digits from the office.
+      const problem = await (code.length === 6 ? smsCode() : officeCode());
+      if (problem) return setMessage({ text: problem, bad: true });
       await enter(side!);
     } catch {
       setMessage({ text: OFFLINE, bad: true });
@@ -162,6 +161,7 @@ export default function LoginPage() {
     }
   }
 
+  const codeOk = /^\d{6}$/.test(code) || code.length === 8;
   const back = () => {
     setMessage(null);
     if (step === "phone") setSide(null);
@@ -220,10 +220,10 @@ export default function LoginPage() {
               </form>
             )}
             {step === "code" && (
-              <form onSubmit={(e) => { e.preventDefault(); if (code.length === 6) verify(); }}>
-                <label htmlFor="code">6-digit code for {pretty}</label>
-                <input ref={field} id="code" className="code-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} />
-                <button type="submit" className="wide" disabled={busy || code.length !== 6} style={{ marginTop: 16 }}>
+              <form onSubmit={(e) => { e.preventDefault(); if (codeOk) verify(); }}>
+                <label htmlFor="code">Login code for {pretty}</label>
+                <input ref={field} id="code" className="code-input" inputMode={texted ? "numeric" : "text"} autoCapitalize="characters" autoCorrect="off" spellCheck={false} autoComplete="one-time-code" maxLength={12} placeholder={texted ? "123456" : "K7QM-4XPD"} value={code} onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8))} />
+                <button type="submit" className="wide" disabled={busy || !codeOk} style={{ marginTop: 16 }}>
                   {busy ? "Checking…" : "Log in"}
                 </button>
                 {texted && (

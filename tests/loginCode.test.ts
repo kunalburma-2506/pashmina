@@ -11,7 +11,7 @@ import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { POST as makeCode } from "../app/api/admin/login-code/route";
 import { POST as useCode } from "../app/api/login/code/route";
-import { hashLoginCode, newLoginCode, normalPhone } from "../lib/server/loginCode.mjs";
+import { hashLoginCode, newLoginCode, normalCode, normalPhone, showCode } from "../lib/server/loginCode.mjs";
 
 const root = join(__dirname, "..");
 const HOSTEL = "00000000-0000-4000-8000-0000000000a1";
@@ -28,7 +28,7 @@ const student = async (phone: string) => (await db.query<{ id: string }>("select
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(`create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
-    create schema auth; create table auth.users (id uuid primary key default gen_random_uuid(), phone text unique, email text unique);
+    create schema auth; create table auth.users (id uuid primary key default gen_random_uuid(), phone text unique, email text unique, encrypted_password text);
     create function auth.uid() returns uuid language sql stable as $$ select null::uuid $$;`);
   const dir = join(root, "supabase/migrations");
   for (const f of readdirSync(dir).filter((x) => x.endsWith(".sql")).sort()) await db.exec(readFileSync(join(dir, f), "utf8"));
@@ -51,11 +51,11 @@ beforeAll(async () => {
         return send(200, r.rows[0].r);
       }
       if (path === "/auth/v1/admin/users") {
-        const r = await db.query<{ id: string }>("insert into auth.users (phone, email) values ($1, $2) returning id", [body.phone, body.email ?? null]);
+        const r = await db.query<{ id: string }>("insert into auth.users (phone, email, encrypted_password) values ($1, $2, $3) returning id, email", [body.phone, body.email ?? null, body.password ?? null]);
         return send(200, { id: r.rows[0].id });
       }
       if (path.startsWith("/auth/v1/admin/users/")) {
-        await db.query("update auth.users set email = $1 where id = $2", [body.email, path.split("/").pop()]);
+        await db.query("update auth.users set email = $1, encrypted_password = coalesce($3, encrypted_password) where id = $2", [body.email, path.split("/").pop(), body.password ?? null]);
         return send(200, { id: path.split("/").pop() });
       }
       if (path === "/auth/v1/admin/generate_link" && linksWork) {
@@ -83,8 +83,13 @@ afterAll(async () => {
 });
 
 describe("small parts", () => {
-  it("codes are 6 digits, phone numbers are understood, and the hash depends on everything", () => {
-    for (let i = 0; i < 50; i++) expect(newLoginCode()).toMatch(/^\d{6}$/);
+  it("codes are easy to read out, phone numbers are understood, and the hash depends on everything", () => {
+    for (let i = 0; i < 50; i++) {
+      const c = newLoginCode();
+      expect(c).toMatch(/^[2-9A-HJ-NP-Z]{8}$/);
+      expect(normalCode(` ${showCode(c).toLowerCase()} `)).toBe(c);
+    }
+    for (const t of ["123456", "", null, "K7QM-4XPDD"]) expect(normalCode(t)).toBeNull();
     for (const t of ["98000 00003", "+91 98000-00003", "919800000003", "09800000003"]) expect(normalPhone(t)).toBe("919800000003");
     for (const t of ["", "12345", "5800000003", "98000000031", null]) expect(normalPhone(t)).toBeNull();
     expect(new Set([hashLoginCode("91a", "1", "k"), hashLoginCode("91b", "1", "k"), hashLoginCode("91a", "2", "k"), hashLoginCode("91a", "1", "j")]).size).toBe(4);
@@ -96,20 +101,31 @@ describe("a code from the mess office", () => {
     const made = await makeCode(post({ kind: "student", personId: await student("919800000003") }, HEAD));
     expect(made.status).toBe(200);
     const { code } = await made.json();
-    expect(code).toMatch(/^\d{6}$/);
-    expect(JSON.stringify((await db.query("select * from login_codes")).rows)).not.toContain(`"${code}"`);
+    expect(code).toMatch(/^[2-9A-Z]{4}-[2-9A-Z]{4}$/);
+    const stored = JSON.stringify((await db.query("select * from login_codes")).rows);
+    expect(stored).not.toContain(code);
+    expect(stored).not.toContain(normalCode(code));
 
-    const wrong = code === "000000" ? "111111" : "000000";
-    expect((await useCode(post({ phone: "9800000003", code: wrong }))).status).toBe(403);
-    const ok = await useCode(post({ phone: "98000 00003", code }));
+    for (let i = 0; i < 8; i++) expect((await useCode(post({ phone: "9800000003", code: "WRNG-2222" }))).status).toBe(403);
+    const ok = await useCode(post({ phone: "98000 00003", code: code.toLowerCase().replace("-", " ") }));
     expect(await ok.json()).toEqual({ ok: true, ticket: "the-ticket" });
-    expect(ticketFor).toBe("919800000003@phone.pashmina.invalid");
+    expect(ticketFor).toMatch(/^[0-9a-f-]{36}@phone\.pashmina\.invalid$/);
     expect((await useCode(post({ phone: "9800000003", code }))).status).toBe(403);
   });
 
+  it("takes over an account a stranger signed up with this number: their password stops working", async () => {
+    await db.exec(`insert into students (name, phone, hostel_id) values ('Victim', '919800000080', '${HOSTEL}');
+      insert into auth.users (phone, encrypted_password) values ('919800000080', 'strangers'), ('919800000081', 'strangers');`);
+    const { code } = await (await makeCode(post({ kind: "student", personId: await student("919800000080") }, HEAD))).json();
+    expect((await useCode(post({ phone: "9800000080", code }))).status).toBe(200);
+    const now = (await db.query<{ email: string; encrypted_password: string }>("select * from auth.users where phone = '919800000080'")).rows[0];
+    expect(now.encrypted_password).not.toBe("strangers");
+    expect(now.encrypted_password.length).toBeGreaterThan(40);
+  });
+
   it("gives the same answer for a wrong code and an unknown number", async () => {
-    const a = await useCode(post({ phone: "9800000003", code: "123456" }));
-    const b = await useCode(post({ phone: "9811111111", code: "123456" }));
+    const a = await useCode(post({ phone: "9800000003", code: "ABCD-2345" }));
+    const b = await useCode(post({ phone: "9811111111", code: "ABCD-2345" }));
     expect([a.status, await a.json()]).toEqual([b.status, await b.json()]);
     expect((await useCode(post({ phone: "9800000003", code: "12" }))).status).toBe(400);
   });
@@ -142,11 +158,15 @@ describe("npm run head-admin", () => {
   it("hands the mess to a new number, pauses the old head, and prints a working code", async () => {
     const r = await command("98000", "00070");
     expect(r.ok, r.out).toBe(true);
-    const code = /Login code: (\d{6})/.exec(r.out)![1];
+    const code = /Login code: (\S{9})/.exec(r.out)![1];
     const now = (await db.query<{ phone: string }>("select u.phone from hostels h join auth.users u on u.id = h.mess_manager_id")).rows[0];
     expect(now.phone).toBe("919800000070");
     expect((await db.query<{ active: boolean }>("select active from admins where name = 'Old Head'")).rows[0].active).toBe(false);
     expect((await useCode(post({ phone: "9800000070", code }))).status).toBe(200);
+    // The number a stranger signed up with becomes head admin: the same cleaning happens.
+    expect((await command("9800000081")).ok).toBe(true);
+    expect((await db.query<{ p: string }>("select encrypted_password as p from auth.users where phone = '919800000081'")).rows[0].p).not.toBe("strangers");
+    expect((await command("9800000070")).ok).toBe(true);
     const again = await command("9800000070");
     expect(again.out).toContain("Login code:");
     expect(again.out).not.toContain("is now the head admin");

@@ -55,7 +55,7 @@ export default function HomePage() {
     };
   }, [supabase, studentId, startedOffline, today, checked]);
 
-  const gate = studentGate(student, "Pashmina");
+  const gate = studentGate(student, "Pashmina", { meals: true });
   if (gate) return gate;
 
   const todays = meals.filter((m) => m.date === today);

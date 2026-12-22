@@ -24,7 +24,7 @@ interface Row {
 // Admin home: how many plates to cook, how many are served. Numbers only, no students.
 export default function ManagerPage() {
   const admin = useAdmin();
-  const { supabase, status, hostel } = admin;
+  const { supabase, status, hostel, retry } = admin;
   const today = useIstToday();
   const now = useNow();
   const times = useMealTimes(supabase, status === "ok");
@@ -59,10 +59,12 @@ export default function ManagerPage() {
     );
     if (mine !== latest.current) return;
     setFailed(bad);
+    // Trouble, or suddenly nothing to see: has the login ended, or been paused?
+    if (bad || withCounts.length === 0) retry();
     if (bad) return; // keep the numbers we already have
     setRows(withCounts);
     setLastUpdate(new Date().toISOString());
-  }, [supabase, hostelId, status, today]);
+  }, [supabase, hostelId, status, today, retry]);
 
   useEffect(() => {
     refresh();

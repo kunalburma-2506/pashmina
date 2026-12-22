@@ -550,10 +550,13 @@ describe("audit fixes: access, phones, wallets, meals, whoami", () => {
     await asUser(MANAGER_USER);
     expect((await one<{ w: unknown }>("select whoami() as w")).w).toMatchObject({ student_id: null, manager: true, head: true, hostel: { id: HOSTEL } });
     await asUser(STRANGER_USER);
-    expect((await one<{ w: unknown }>("select whoami() as w")).w).toEqual({ student_id: null, manager: false, head: false, hostel: null });
+    expect((await one<{ w: unknown }>("select whoami() as w")).w).toEqual({ student_id: null, active: null, manager: false, head: false, hostel: null });
   });
 
   it("ensure_meals adds the coming days and never duplicates", async () => {
+    // Meals the tests made by hand have no dishes, and an empty menu is copied as empty.
+    await asAdmin();
+    await db.exec("insert into menu_items (meal_id, name, diet_tag) select id, 'Test dish', 'veg' from meals m where not exists (select 1 from menu_items i where i.meal_id = m.id)");
     await asUser(null, "service_role");
     const first = await one<{ n: number }>("select ensure_meals($1, 10) as n", [HOSTEL]);
     expect(first.n).toBe(3 * 4); // days 8-10 were new; days 1-7 came from the seed

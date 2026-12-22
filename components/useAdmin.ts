@@ -53,7 +53,7 @@ export function useAdmin(): AdminState {
         const { data: who, error: whoError } = await supabase.rpc("whoami");
         if (cancelled) return;
         if (whoError || !who) return offline();
-        saveIdentity({ userId, studentId: who.student_id, manager: who.manager });
+        saveIdentity({ userId, studentId: who.student_id, manager: who.manager, active: who.active ?? undefined });
         setState({
           supabase,
           status: who.manager ? "ok" : "not-admin",
@@ -70,6 +70,13 @@ export function useAdmin(): AdminState {
       cancelled = true;
     };
   }, [router, path, attempt]);
+
+  // Logged out in another tab, or the login ran out: check, which leads to /login.
+  useEffect(() => {
+    if (!state.supabase) return;
+    const { data } = state.supabase.auth.onAuthStateChange((event) => event === "SIGNED_OUT" && setTimeout(retry));
+    return () => data.subscription.unsubscribe();
+  }, [state.supabase, retry]);
 
   useEffect(() => {
     if (state.status !== "offline" || state.problem) return;

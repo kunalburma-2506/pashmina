@@ -8,6 +8,8 @@ import { clearPersonalData, loadIdentity, saveIdentity } from "./session";
 export interface StudentState {
   supabase: SupabaseClient | null;
   studentId: string | null;
+  /** the mess office has paused this student: no meals, no charges */
+  paused: boolean;
   ready: boolean;
   /** true = no connection; pages show what is saved on this phone */
   offline: boolean;
@@ -35,6 +37,7 @@ export function useStudent(): StudentState {
   const [state, setState] = useState<Omit<StudentState, "retry">>({
     supabase: null,
     studentId: null,
+    paused: false,
     ready: false,
     offline: false,
     problem: null,
@@ -43,8 +46,8 @@ export function useStudent(): StudentState {
 
   useEffect(() => {
     let cancelled = false;
-    const set = (s: Omit<StudentState, "retry" | "checked">, ok = false) => {
-      if (!cancelled) setState((prev) => ({ ...s, checked: ok ? prev.checked + 1 : prev.checked }));
+    const set = (s: Omit<StudentState, "retry" | "checked" | "paused">, ok = false) => {
+      if (!cancelled) setState((prev) => ({ ...s, paused: !!s.studentId && loadIdentity()?.active === false, checked: ok ? prev.checked + 1 : prev.checked }));
     };
     (async () => {
       let supabase: SupabaseClient;
@@ -105,8 +108,8 @@ export function useStudent(): StudentState {
         else set({ supabase, studentId: null, ready: true, offline: !navigator.onLine, problem: "Can't reach the server right now." });
         return;
       }
-      const who = data as { student_id: string | null; manager: boolean };
-      saveIdentity({ userId: session.user.id, studentId: who.student_id, manager: who.manager });
+      const who = data as { student_id: string | null; active?: boolean | null; manager: boolean };
+      saveIdentity({ userId: session.user.id, studentId: who.student_id, manager: who.manager, active: who.active ?? undefined });
       if (!who.student_id && who.manager) {
         router.replace("/manager");
         return;

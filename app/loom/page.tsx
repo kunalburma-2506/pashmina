@@ -6,6 +6,7 @@ import { isOpen, updateCachedStatus } from "@/components/meals";
 import { forgetPass, prefetchPasses } from "@/components/passes";
 import { studentGate } from "@/components/StudentGate";
 import { useMeals } from "@/components/useMeals";
+import { useNow } from "@/components/useNow";
 import { dayName, istDate, newTapKey, useIstToday, useStudent, withRetry } from "@/components/useStudent";
 import { reasonText, type RefuseReason } from "@/lib/rules/booking";
 
@@ -24,6 +25,7 @@ export default function LoomPage() {
   const student = useStudent();
   const { supabase, studentId } = student;
   const today = useIstToday();
+  useNow(); // redraws when a meal closes for changes
   const { meals, loaded, live, offline, refresh } = useMeals(student, today, istDate(6));
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
@@ -95,7 +97,7 @@ export default function LoomPage() {
     }
   }
 
-  const gate = studentGate(student, "Plan my week");
+  const gate = studentGate(student, "Plan my week", { meals: true });
   if (gate) return gate;
 
   const days = [...new Set(meals.map((m) => m.date))];

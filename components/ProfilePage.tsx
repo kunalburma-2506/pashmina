@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import Icon, { type IconName } from "./Icon";
+import { saveProblem } from "./session";
 import Sheet from "./Sheet";
 import Shell, { LogoutButton, StatusNote, Toast, useToast } from "./Shell";
 import { initials, showPhone, useProfile, type AdminDetails, type StudentDetails } from "./useProfile";
@@ -113,7 +114,7 @@ function EditForm({ as, me, supabase, onSaved }: { as: "student" | "admin"; me: 
     setProblem(null);
     const { data, error } = await supabase.rpc("update_my_profile", { p_as: as, p_details: details });
     setBusy(false);
-    if (error) setProblem("Couldn't save. Check the internet and try again.");
+    if (error) setProblem(await saveProblem(supabase));
     else if (!data.ok) setProblem(WHY[data.reason] ?? "That didn't work.");
     else onSaved();
   }

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { adminGate, OfflineNote } from "@/components/AdminGate";
 import Icon from "@/components/Icon";
-import { apiFetch, NeedsLogin } from "@/components/session";
+import { apiFetch, NeedsLogin, saveProblem } from "@/components/session";
 import Sheet from "@/components/Sheet";
 import Shell, { Toast, useToast } from "@/components/Shell";
 import { useAdmin } from "@/components/useAdmin";
@@ -32,7 +32,7 @@ const SHOWN = 30;
 
 export default function PeoplePage() {
   const admin = useAdmin();
-  const { supabase, status, head } = admin;
+  const { supabase, status, head, retry } = admin;
   const [kind, setKind] = useState<Kind>("student");
   const [search, setSearch] = useState("");
   const [people, setPeople] = useState<Person[] | null>(null);
@@ -47,11 +47,15 @@ export default function PeoplePage() {
     const { data, error } = await supabase.rpc("list_people", { p_kind: kind, p_search: kind === "admin" ? "" : search });
     if (mine !== latest.current) return; // a newer search is on its way
     setFailed(!!error);
-    if (!error) setPeople(data as Person[]);
-  }, [supabase, status, kind, search]);
+    if (error) retry(); // has the login ended?
+    else setPeople(data as Person[]);
+  }, [supabase, status, kind, search, retry]);
   useEffect(() => {
     const id = setTimeout(load, 250); // wait for the typing to pause
-    return () => clearTimeout(id);
+    return () => {
+      clearTimeout(id);
+      latest.current++; // an answer still on its way is for the old search or the other tab
+    };
   }, [load]);
 
   const gate = adminGate(admin, "People");
@@ -140,20 +144,23 @@ function PersonForm({ kind, person, supabase, onSaved }: { kind: Kind; person: P
     phone: person ? person.phone.slice(2) : "",
     room: person?.room ?? "",
     job_title: person?.job_title ?? "",
-    active: person?.active ?? true,
   });
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const set = (k: "name" | "phone" | "room" | "job_title") => (e: { target: { value: string } }) => setD((x) => ({ ...x, [k]: e.target.value }));
 
-  async function save(active = d.active) {
+  /** Sends only what was changed here: another admin may have changed the rest meanwhile. */
+  async function save(change?: { active: boolean }) {
+    const was = { name: person?.name ?? "", phone: person ? person.phone.slice(2) : "", room: person?.room ?? "", job_title: person?.job_title ?? "" };
+    const keys = (["name", "phone", kind === "student" ? "room" : "job_title"] as const).filter((k) => !person || d[k] !== was[k]);
+    const details = change ?? Object.fromEntries(keys.map((k) => [k, d[k]]));
     setBusy(true);
     setProblem(null);
-    const { data, error } = await supabase.rpc("save_person", { p_kind: kind, p_id: person?.id ?? null, p_details: { ...d, active } });
+    const { data, error } = await supabase.rpc("save_person", { p_kind: kind, p_id: person?.id ?? null, p_details: details });
     setBusy(false);
-    if (error) return setProblem("Couldn't save. Check the internet and try again.");
+    if (error) return setProblem(await saveProblem(supabase));
     if (!data.ok) return setProblem(WHY[data.reason] ?? "That didn't work.");
-    onSaved({ joined: false, ...person, ...d, active, id: data.id, phone: `91${d.phone.replace(/\D/g, "").slice(-10)}` }, !person);
+    onSaved({ joined: false, active: true, ...person, ...d, id: data.id, phone: `91${d.phone.replace(/\D/g, "").slice(-10)}` }, !person);
   }
 
   return (
@@ -178,7 +185,7 @@ function PersonForm({ kind, person, supabase, onSaved }: { kind: Kind; person: P
         {problem && <p className="note bad" role="alert" style={{ marginTop: 14 }}>{problem}</p>}
         <button type="submit" className="wide" style={{ marginTop: 18 }} disabled={busy}>{busy ? "Saving…" : person ? "Save" : "Add"}</button>
         {person && !person.me && (
-          <button type="button" className={`wide ${person.active ? "danger" : "line"}`} style={{ marginTop: 10 }} disabled={busy} onClick={() => save(!person.active)}>
+          <button type="button" className={`wide ${person.active ? "danger" : "line"}`} style={{ marginTop: 10 }} disabled={busy} onClick={() => save({ active: !person.active })}>
             {person.active ? (kind === "student" ? "Pause meals and charges" : "Pause this admin") : "Switch on again"}
           </button>
         )}
@@ -187,7 +194,7 @@ function PersonForm({ kind, person, supabase, onSaved }: { kind: Kind; person: P
   );
 }
 
-/** Makes a 6-digit login code to read out or send. It shows once and is never stored readable. */
+/** Makes a login code to read out or send. It shows once and is never stored readable. */
 function LoginCode({ kind, person, supabase }: { kind: Kind; person: Person; supabase: SupabaseClient }) {
   const [made, setMade] = useState<{ code: string; until: number } | null>(null);
   const [left, setLeft] = useState(0);

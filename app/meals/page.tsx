@@ -11,6 +11,7 @@ import { studentGate } from "@/components/StudentGate";
 import { useBooking } from "@/components/useBooking";
 import { useMeals } from "@/components/useMeals";
 import { useMealTimes } from "@/components/useMealTimes";
+import { useNow } from "@/components/useNow";
 import { dayInText, dayName, istDate, useIstToday, useStudent } from "@/components/useStudent";
 import { timeRange } from "@/lib/serving";
 
@@ -24,6 +25,7 @@ export default function MealsPage() {
   const student = useStudent();
   const { supabase, studentId } = student;
   useIstToday(); // redraws after midnight
+  useNow(); // and when a meal closes for changes
   const [offset, setOffset] = useState(0);
   const list = useMeals(student, istDate(-1), istDate(1));
   const { meals, loaded, live, offline } = list;
@@ -42,7 +44,7 @@ export default function MealsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per live list, not on every tap
   }, [supabase, studentId, live]);
 
-  const gate = studentGate(student, "Meals");
+  const gate = studentGate(student, "Meals", { meals: true });
   if (gate) return gate;
 
   const day = istDate(offset);

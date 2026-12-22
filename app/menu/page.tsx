@@ -5,6 +5,7 @@ import { adminGate, OfflineNote } from "@/components/AdminGate";
 import Icon, { mealIcon } from "@/components/Icon";
 import { Dishes } from "@/components/MealCard";
 import type { MealRow } from "@/components/meals";
+import { saveProblem } from "@/components/session";
 import Sheet from "@/components/Sheet";
 import Shell, { Toast, useToast } from "@/components/Shell";
 import { useAdmin } from "@/components/useAdmin";
@@ -17,7 +18,7 @@ const MAX_DISHES = 12;
 
 export default function MenuPage() {
   const admin = useAdmin();
-  const { supabase, status, hostel } = admin;
+  const { supabase, status, hostel, retry } = admin;
   const today = useIstToday();
   const now = useNow(60_000); // dates only on the phone, never from the day the app was built
   const [offset, setOffset] = useState(0);
@@ -39,12 +40,15 @@ export default function MenuPage() {
     ]);
     if (mine !== latest.current) return;
     setFailed(!!(m.error || t.error));
-    if (m.error || t.error) return;
+    if (m.error || t.error) return retry(); // has the login ended?
     setMeals(m.data.map((x) => ({ ...x, menu_items: [...x.menu_items].sort((a, b) => a.position - b.position) })) as MealRow[]);
     if (t.data.length === 4) setTimes(t.data);
-  }, [supabase, hostelId, status, today]);
+  }, [supabase, hostelId, status, today, retry]);
   useEffect(() => {
     load();
+    const again = () => document.visibilityState === "visible" && load(); // another admin may have changed it
+    document.addEventListener("visibilitychange", again);
+    return () => document.removeEventListener("visibilitychange", again);
   }, [load]);
 
   const gate = adminGate(admin, "Menu");
@@ -130,11 +134,11 @@ export default function MenuPage() {
 }
 
 function DishForm({ meal, supabase, onSaved }: { meal: MealRow; supabase: SupabaseClient; onSaved: (items: Dish[]) => void }) {
-  const [dishes, setDishes] = useState<(Dish & { key: number })[]>(() => {
-    const now = meal.menu_items.map((d, key) => ({ name: d.name, diet_tag: d.diet_tag ?? "veg", key }));
-    return now.length ? now : [{ name: "", diet_tag: "veg", key: 0 }];
-  });
-  const nextKey = useRef(100);
+  const nextKey = useRef(0);
+  const asRows = (list: Dish[]) => (list.length ? list : [{ name: "", diet_tag: "veg" }]).map((d) => ({ ...d, key: nextKey.current++ }));
+  // The dishes this form started from: the save only goes through if they're still the menu.
+  const [before, setBefore] = useState<Dish[]>(() => meal.menu_items.map((d) => ({ name: d.name, diet_tag: d.diet_tag ?? "veg" })));
+  const [dishes, setDishes] = useState(() => asRows(before));
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const change = (key: number, part: Partial<Dish>) => setDishes((ds) => ds.map((d) => (d.key === key ? { ...d, ...part } : d)));
@@ -143,10 +147,17 @@ function DishForm({ meal, supabase, onSaved }: { meal: MealRow; supabase: Supaba
     const items = dishes.map(({ name, diet_tag }) => ({ name: name.trim(), diet_tag })).filter((d) => d.name);
     setBusy(true);
     setProblem(null);
-    const { data, error } = await supabase.rpc("set_menu", { p_meal_id: meal.id, p_items: items });
+    const { data, error } = await supabase.rpc("set_menu", { p_meal_id: meal.id, p_items: items, p_before: before });
     setBusy(false);
-    if (error) setProblem("Couldn't save. Check the internet and try again.");
-    else if (!data.ok) setProblem(data.reason === "past_meal" ? "This day is over, so its menu can't change." : "Please check the dishes.");
+    if (error) setProblem(await saveProblem(supabase));
+    else if (data.reason === "changed") {
+      setBefore(data.now);
+      // Their dishes, plus what was added here, so nothing typed is lost.
+      const theirs = new Set((data.now as Dish[]).map((d) => d.name));
+      const mine = items.filter((d) => !theirs.has(d.name) && !before.some((b) => b.name === d.name));
+      setDishes(asRows([...data.now, ...mine].slice(0, MAX_DISHES)));
+      setProblem("Another admin has just changed this menu. Their dishes are now shown here, with the ones you added. Check them, then save.");
+    } else if (!data.ok) setProblem(data.reason === "past_meal" ? "This day is over, so its menu can't change." : "Please check the dishes.");
     else onSaved(items);
   }
 
@@ -190,7 +201,7 @@ function TimesForm({ times, supabase, onSaved }: { times: MealTime[]; supabase: 
     setProblem(null);
     const { data, error } = await supabase.rpc("set_meal_times", { p_times: list });
     setBusy(false);
-    if (error) setProblem("Couldn't save. Check the internet and try again.");
+    if (error) setProblem(await saveProblem(supabase));
     else if (!data.ok) setProblem(data.reason === "overlap" ? "Two meals overlap. Each one must end before the next starts." : "Each meal must end after it starts.");
     else onSaved(list);
   }

@@ -2,9 +2,10 @@
 //   npm run head-admin 98XXXXXXXX
 // Run it again any time to get a new code for the same number. The head admin is the only
 // one who can add other admins, and nobody can make a code for them from inside the app.
+import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import { buildDbUrl, clientOptions, connectionHint, PASSWORD_MISSING } from "./db-url.mjs";
-import { hashLoginCode, newLoginCode, normalPhone } from "../lib/server/loginCode.mjs";
+import { hashLoginCode, newLoginCode, normalPhone, showCode } from "../lib/server/loginCode.mjs";
 
 const stop = (text) => {
   console.error(text);
@@ -28,14 +29,22 @@ async function main() {
   if (hostels.length !== 1) throw new Error("This command is for a project with exactly one hostel.");
   const [hostel] = hostels;
 
-  let [user] = await rows("select id from auth.users where phone = $1", [phone]);
-  if (!user) {
-    const res = await fetch(`${apiUrl}/auth/v1/admin/users`, {
-      method: "POST",
+  let [user] = await rows("select id, email from auth.users where phone = $1", [phone]);
+  if (!user?.email) {
+    // New here, or an account that isn't known to be theirs: anyone can sign up at Supabase
+    // with this number and their own password. So any password is replaced by a random one.
+    const res = await fetch(`${apiUrl}/auth/v1/admin/users${user ? `/${user.id}` : ""}`, {
+      method: user ? "PUT" : "POST",
       headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ phone, phone_confirm: true }),
+      body: JSON.stringify({
+        ...(user ? {} : { phone }),
+        phone_confirm: true,
+        email: `${randomUUID()}@phone.pashmina.invalid`,
+        email_confirm: true,
+        password: randomBytes(32).toString("base64url"),
+      }),
     });
-    if (!res.ok) throw new Error(`Couldn't make the login (Supabase answered ${res.status}).`);
+    if (!res.ok) throw new Error(`Couldn't prepare the login (Supabase answered ${res.status}).`);
     user = await res.json();
   }
 
@@ -46,6 +55,9 @@ async function main() {
       // The old head admin must not quietly stay in as an ordinary admin.
       const old = await rows("update public.admins set active = false where auth_user_id = $1 returning name", [hostel.mess_manager_id]);
       await client.query("update public.hostels set mess_manager_id = $1 where id = $2", [user.id, hostel.id]);
+      // Someone may be logged in with this number already (an admin can make codes for
+      // students). They must not become the head admin with it.
+      await client.query("select public.end_logins(array[$1])", [phone]);
       // Already an admin of this hostel? Then they keep their details and are switched on.
       await client.query("update public.admins set active = true where phone = $1 and hostel_id = $2", [phone, hostel.id]);
       console.log(`  ✓ +91 ${phone.slice(2)} is now the head admin of ${hostel.name}`);
@@ -62,7 +74,7 @@ async function main() {
     await client.query("rollback");
     throw e;
   }
-  console.log(`\n  Login code: ${code}\n\nIt works once, for 10 minutes. In the app choose Admin, type the number, then "I have a code".`);
+  console.log(`\n  Login code: ${showCode(code)}\n\nIt works once, for 10 minutes. In the app choose Admin, type the number, then "I have a code".`);
 }
 
 main()

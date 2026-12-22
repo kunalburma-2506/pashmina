@@ -82,8 +82,10 @@ insert into public.meal_times (hostel_id, type, serve_from, serve_to)
 
 -- ---------------------------------------------------------------- login codes
 
--- A code made by the mess office for one phone number. Only a scrambled form is kept;
--- it works once, for 10 minutes, and dies after 5 wrong tries.
+-- A code made by the mess office for one phone number. Only a scrambled form is kept; it
+-- works once, for 10 minutes. Wrong tries are counted but don't kill the code, or anyone
+-- who knows your number could lock you out. Guessing is hopeless anyway: codes have 8
+-- letters and digits, about a million million possibilities.
 create table public.login_codes (
   phone text primary key,
   code_hash text not null,
@@ -122,6 +124,55 @@ create policy "meals: my hostel or managed" on public.meals for select to authen
 
 -- ---------------------------------------------------------------- who is logged in
 
+-- Pashmina never uses passwords. But anyone may sign up at Supabase with someone else's
+-- number and a password of their own. So the moment a login gets linked to a real person,
+-- a password it came with is wiped.
+create function public.wipe_password() returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if exists (select 1 from information_schema.columns where table_schema = 'auth' and table_name = 'users' and column_name = 'encrypted_password') then
+    execute 'update auth.users set encrypted_password = null where id = $1 and encrypted_password is not null' using auth.uid();
+  end if;
+end;
+$$;
+
+-- Log these phone numbers out everywhere (a login already opened lasts up to an hour more).
+create function public.end_logins(p_phones text[]) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if to_regclass('auth.sessions') is not null then
+    execute 'delete from auth.sessions where user_id in (select id from auth.users where phone = any($1))' using p_phones;
+  end if;
+end;
+$$;
+
+-- As in 0001, plus wiping the password.
+create or replace function public.claim_student() returns uuid
+language plpgsql security definer set search_path = public as $$
+declare
+  v_phone text;
+  v_id uuid;
+begin
+  if auth.uid() is null then
+    return null;
+  end if;
+  select id into v_id from public.students where auth_user_id = auth.uid();
+  if found then
+    return v_id;
+  end if;
+  select regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g') into v_phone
+    from auth.users where id = auth.uid();
+  update public.students set auth_user_id = auth.uid()
+    where phone = v_phone and auth_user_id is null
+    returning id into v_id;
+  if v_id is not null then
+    perform public.wipe_password();
+    insert into public.wallets (student_id) values (v_id) on conflict do nothing;
+  end if;
+  return v_id;
+end;
+$$;
+
 -- First login: link the logged-in phone to an admin the head admin already added.
 -- The head admin gets a details row of their own.
 create function public.claim_admin() returns uuid
@@ -149,6 +200,9 @@ begin
       on conflict (phone) do nothing
       returning id into v_id;
   end if;
+  if v_id is not null then
+    perform public.wipe_password();
+  end if;
   return v_id;
 end;
 $$;
@@ -167,6 +221,7 @@ begin
   v_hostel := public.my_managed_hostel();
   return jsonb_build_object(
     'student_id', v_student,
+    'active', (select active from public.students where id = v_student), -- false = paused
     'manager', v_hostel is not null,
     'head', public.is_head_admin(),
     'hostel', (select jsonb_build_object('id', id, 'name', name) from public.hostels where id = v_hostel)
@@ -227,7 +282,7 @@ end;
 $$;
 
 -- Every meal of mine between two days (at most 62), newest first, with when the counter
--- scanned my pass. Only meals I could have had: from the day I joined.
+-- scanned my pass. Only meals that were really mine.
 create function public.my_history(p_from date, p_to date) returns jsonb
 language sql stable security definer set search_path = public as $$
   select coalesce(jsonb_agg(jsonb_build_object(
@@ -241,7 +296,9 @@ language sql stable security definer set search_path = public as $$
   left join public.meal_passes p on p.student_id = s.id and p.meal_id = m.id
   left join public.wallet_transactions t on t.student_id = s.id and t.meal_id = m.id and t.kind = 'meal'
   where s.auth_user_id = auth.uid()
-    and (m.cutoff_at >= s.active_since or b.id is not null or p.meal_id is not null)
+    -- Everything I paid for, changed or ate, whenever that was. A meal without any of
+    -- those counts as mine only while I'm not paused.
+    and (t.id is not null or b.id is not null or p.meal_id is not null or (s.active and m.cutoff_at >= s.active_since))
 $$;
 
 -- ---------------------------------------------------------------- people (admins only)
@@ -278,22 +335,44 @@ begin
 end;
 $$;
 
--- Add (p_id null) or change a student or an admin of my hostel.
+-- Add (p_id null) or change a student or an admin of my hostel. When changing, details left
+-- out of p_details stay as they are NOW, so saving from an old screen can't undo what
+-- another admin did meanwhile.
 create function public.save_person(p_kind text, p_id uuid, p_details jsonb) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   v_hostel uuid := public.my_managed_hostel();
-  v_name text := btrim(regexp_replace(coalesce(p_details ->> 'name', ''), '\s+', ' ', 'g'));
-  v_phone text := regexp_replace(coalesce(p_details ->> 'phone', ''), '[^0-9]', '', 'g');
-  v_room text := nullif(btrim(coalesce(p_details ->> 'room', '')), '');
-  v_job text := coalesce(nullif(btrim(coalesce(p_details ->> 'job_title', '')), ''), 'Mess staff');
-  v_active boolean := coalesce((p_details ->> 'active')::boolean, true);
+  v_was jsonb;
+  v_new jsonb;
+  v_name text;
+  v_phone text;
+  v_room text;
+  v_job text;
+  v_active boolean;
   v_id uuid;
   v_old_phone text;
 begin
   if v_hostel is null or p_kind not in ('student', 'admin') or (p_kind = 'admin' and not public.is_head_admin()) then
     raise exception 'not allowed' using errcode = '42501';
   end if;
+  if p_id is not null then
+    if p_kind = 'student' then
+      select to_jsonb(s) into v_was from public.students s where id = p_id and hostel_id = v_hostel for update;
+    else
+      select to_jsonb(a) into v_was from public.admins a where id = p_id and hostel_id = v_hostel for update;
+    end if;
+    if v_was is null then
+      return jsonb_build_object('ok', false, 'reason', 'not_found');
+    end if;
+  end if;
+  v_old_phone := v_was ->> 'phone';
+  v_new := coalesce(v_was, '{}') || coalesce(p_details, '{}');
+  v_name := btrim(regexp_replace(coalesce(v_new ->> 'name', ''), '\s+', ' ', 'g'));
+  v_phone := regexp_replace(coalesce(v_new ->> 'phone', ''), '[^0-9]', '', 'g');
+  v_room := nullif(btrim(coalesce(v_new ->> 'room', '')), '');
+  v_job := coalesce(nullif(btrim(coalesce(v_new ->> 'job_title', '')), ''), 'Mess staff');
+  v_active := coalesce((v_new ->> 'active')::boolean, true);
+
   if length(v_name) not between 1 and 80 then
     return jsonb_build_object('ok', false, 'reason', 'bad_name');
   end if;
@@ -306,11 +385,9 @@ begin
   if length(v_room) > 20 or length(v_job) > 60 then
     return jsonb_build_object('ok', false, 'reason', 'bad_details');
   end if;
-
-  if p_kind = 'student' then
-    select phone into v_old_phone from public.students where id = p_id and hostel_id = v_hostel;
-  else
-    select phone into v_old_phone from public.admins where id = p_id and hostel_id = v_hostel;
+  -- The head admin can't pause themself or move their own login by accident.
+  if p_kind = 'admin' and (v_was ->> 'auth_user_id')::uuid = auth.uid() and (not v_active or v_phone <> v_old_phone) then
+    return jsonb_build_object('ok', false, 'reason', 'thats_you');
   end if;
 
   begin
@@ -321,29 +398,26 @@ begin
       -- A new number is a new login: whoever had the old number must not stay in.
       update public.students set name = v_name, room = v_room, active = v_active, phone = v_phone,
           auth_user_id = case when phone = v_phone then auth_user_id end
-        where id = p_id and hostel_id = v_hostel returning id into v_id;
+        where id = p_id returning id into v_id;
     elsif p_id is null then
       insert into public.admins (name, phone, hostel_id, job_title, active)
         values (v_name, v_phone, v_hostel, v_job, v_active) returning id into v_id;
     else
-      -- The head admin can't pause themself or move their own login by accident.
-      if exists (select 1 from public.admins where id = p_id and auth_user_id = auth.uid() and (not v_active or phone <> v_phone)) then
-        return jsonb_build_object('ok', false, 'reason', 'thats_you');
-      end if;
       update public.admins set name = v_name, job_title = v_job, active = v_active, phone = v_phone,
           auth_user_id = case when phone = v_phone then auth_user_id end
-        where id = p_id and hostel_id = v_hostel returning id into v_id;
+        where id = p_id returning id into v_id;
     end if;
   exception when unique_violation then
     return jsonb_build_object('ok', false, 'reason', 'phone_taken');
   end;
-  if v_id is null then
-    return jsonb_build_object('ok', false, 'reason', 'not_found');
-  end if;
-  -- A code made before this change must not open more than it was made for: an old
-  -- number, someone now paused, or a phone that has just become an admin.
+
+  -- What was opened with a phone before this change must not open more than it was meant
+  -- to: unused codes, and logins someone may already have made with one.
   delete from public.login_codes c
     where (c.phone = v_old_phone and (v_old_phone <> v_phone or not v_active)) or (p_kind = 'admin' and c.phone = v_phone);
+  if v_old_phone <> v_phone or (p_kind = 'admin' and p_id is null) then
+    perform public.end_logins(array[v_old_phone, v_phone]);
+  end if;
   return jsonb_build_object('ok', true, 'id', v_id);
 end;
 $$;
@@ -412,7 +486,7 @@ declare
   v_code public.login_codes;
 begin
   select * into v_code from public.login_codes where phone = p_phone for update;
-  if not found or v_code.used_at is not null or v_code.expires_at <= now() or v_code.wrong_tries >= 5 then
+  if not found or v_code.used_at is not null or v_code.expires_at <= now() then
     return jsonb_build_object('ok', false);
   end if;
   if v_code.code_hash <> p_hash then
@@ -430,12 +504,16 @@ $$;
 
 alter table public.menu_items add column position integer not null default 0;
 
-create function public.set_menu(p_meal_id uuid, p_items jsonb) returns jsonb
+-- p_before: the dishes the admin was looking at. If the menu isn't that any more, nothing is
+-- saved, so two admins can't wipe each other's changes without knowing.
+create function public.set_menu(p_meal_id uuid, p_items jsonb, p_before jsonb default null) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   v_meal public.meals;
+  v_now jsonb;
 begin
-  select * into v_meal from public.meals where id = p_meal_id;
+  -- locked, so two saves at the same moment go one after the other
+  select * into v_meal from public.meals where id = p_meal_id for update;
   if v_meal.id is null or not public.manages_hostel(auth.uid(), v_meal.hostel_id) then
     raise exception 'not allowed' using errcode = '42501';
   end if;
@@ -451,7 +529,13 @@ begin
      ) then
     return jsonb_build_object('ok', false, 'reason', 'bad_items');
   end if;
-  perform 1 from public.meals where id = p_meal_id for share; -- not while it is being deleted
+  if p_before is not null then
+    select coalesce(jsonb_agg(jsonb_build_object('name', name, 'diet_tag', coalesce(diet_tag, 'veg')) order by position, id), '[]')
+      into v_now from public.menu_items where meal_id = p_meal_id;
+    if v_now <> p_before then
+      return jsonb_build_object('ok', false, 'reason', 'changed', 'now', v_now);
+    end if;
+  end if;
   delete from public.menu_items where meal_id = p_meal_id;
   insert into public.menu_items (meal_id, name, diet_tag, position)
     select p_meal_id, btrim(i ->> 'name'), i ->> 'diet_tag', n::int
@@ -460,8 +544,8 @@ begin
 end;
 $$;
 
--- A new week starts with the same weekday's menu from last week, so what the mess typed
--- isn't lost. Only the very first week gets the sample dishes.
+-- A new meal starts with the dishes of the newest earlier meal on the same weekday (also
+-- when that menu was emptied, or is weeks old). Only the very first ones get samples.
 create or replace function public.ensure_meals(p_hostel_id uuid, p_days integer default 7) returns integer
 language plpgsql security definer set search_path = public as $$
 declare
@@ -487,14 +571,17 @@ begin
     where ((d::date + t.cutoff_offset) at time zone 'Asia/Kolkata') > now()
     on conflict (hostel_id, date, type) do nothing
     returning id, date, type
-  ), last_week as (
-    select n.id, i.name, i.diet_tag, i.position
+  ), before as (
+    select n.id, p.id as old_id
     from new_meals n
-    join public.meals m on m.hostel_id = p_hostel_id and m.type = n.type and m.date = n.date - 7
-    join public.menu_items i on i.meal_id = m.id
+    cross join lateral (
+      select m.id from public.meals m
+      where m.hostel_id = p_hostel_id and m.type = n.type and m.date < n.date and (n.date - m.date) % 7 = 0
+      order by m.date desc limit 1
+    ) p
   ), menu as (
     insert into public.menu_items (meal_id, name, diet_tag, position)
-    select id, name, diet_tag, position from last_week
+    select b.id, i.name, i.diet_tag, i.position from before b join public.menu_items i on i.meal_id = b.old_id
     union all
     select n.id, v.name, v.tag, 0
     from new_meals n
@@ -513,7 +600,7 @@ begin
       ('dinner', 2, 'Dum aloo, jeera rice', 'veg')
     ) as v(type, rot, name, tag)
       on v.type = n.type::text and v.rot = (extract(doy from n.date)::int % 3)
-    where not exists (select 1 from last_week w where w.id = n.id)
+    where not exists (select 1 from before b where b.id = n.id)
     returning 1
   )
   select count(*) into v_count from new_meals;
@@ -722,15 +809,16 @@ $$;
 
 revoke execute on function
   public.manages_hostel(uuid, uuid), public.my_managed_hostel(), public.is_head_admin(), public.default_meal_times(),
+  public.wipe_password(), public.end_logins(text[]),
   public.claim_admin(), public.my_profile(), public.my_history(date, date), public.update_my_profile(text, jsonb), public.list_people(text, text),
   public.save_person(text, uuid, jsonb), public.login_code_target(uuid, text, uuid),
   public.save_login_code(uuid, text, uuid, text, text), public.use_login_code(text, text),
-  public.set_menu(uuid, jsonb), public.set_meal_times(jsonb)
+  public.set_menu(uuid, jsonb, jsonb), public.set_meal_times(jsonb)
   from public, anon, authenticated;
 grant execute on function
   public.my_managed_hostel(), public.is_head_admin(), public.claim_admin(), public.my_profile(), public.my_history(date, date),
   public.update_my_profile(text, jsonb), public.list_people(text, text), public.save_person(text, uuid, jsonb),
-  public.set_menu(uuid, jsonb), public.set_meal_times(jsonb)
+  public.set_menu(uuid, jsonb, jsonb), public.set_meal_times(jsonb)
   to authenticated;
 -- Login codes: only our own server, which makes and scrambles them.
 grant execute on function

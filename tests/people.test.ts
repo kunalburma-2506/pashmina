@@ -33,7 +33,8 @@ beforeAll(async () => {
   await db.exec(`
     create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
     create schema auth;
-    create table auth.users (id uuid primary key, phone text unique, email text);
+    create table auth.users (id uuid primary key, phone text unique, email text, encrypted_password text);
+    create table auth.sessions (id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users(id));
     create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
     grant usage on schema auth, public to anon, authenticated, service_role;
     alter default privileges in schema public grant all on tables to anon, authenticated, service_role;`);
@@ -127,6 +128,66 @@ describe("people", () => {
   });
 });
 
+describe("old screens and old logins", () => {
+  const sessions = async (user: string) => {
+    await as(null, "admin");
+    return (await row<{ n: number }>("select count(*)::int as n from auth.sessions where user_id = $1", [user])).n;
+  };
+  const logIn = async (user: string) => {
+    await as(null, "admin");
+    await db.query("insert into auth.sessions (user_id) values ($1)", [user]);
+  };
+
+  it("details that aren't sent stay as they are now", async () => {
+    const ravi = await idOf("students", PHONE.ravi);
+    await as(HEAD);
+    await call("save_person", "student", ravi, { active: false }); // another admin pauses him...
+    await as(STAFF);
+    expect(await call("save_person", "student", ravi, { room: "R-22" })).toMatchObject({ ok: true }); // ...while staff change his room
+    await as(null, "admin");
+    expect(await row("select name, room, active, phone from students where id = $1", [ravi])).toEqual({ name: "Ravi", room: "R-22", active: false, phone: PHONE.ravi });
+    await as(STAFF);
+    await call("save_person", "student", ravi, { active: true, room: "R-2" });
+    await as(RAVI);
+    expect(await call("whoami")).toMatchObject({ student_id: ravi, active: true });
+  });
+
+  it("becoming an admin or changing number logs that phone out; other edits don't", async () => {
+    const [ravi, staff] = [await idOf("students", PHONE.ravi), await idOf("admins", PHONE.staff)];
+    await logIn(RAVI);
+    await logIn(STAFF);
+    await as(HEAD);
+    await call("save_person", "admin", staff, { job_title: "Cook" });
+    await call("save_person", "student", ravi, { room: "R-3" });
+    expect([await sessions(RAVI), await sessions(STAFF)]).toEqual([1, 1]);
+    await as(HEAD);
+    const added = await call("save_person", "admin", null, { name: "Ravi", phone: PHONE.ravi });
+    expect(await sessions(RAVI)).toBe(0);
+    await as(null, "admin");
+    await db.query("delete from admins where id = $1", [added.id]);
+    await logIn(RAVI);
+    await as(STAFF);
+    await call("save_person", "student", ravi, { phone: "9800000031" });
+    expect(await sessions(RAVI)).toBe(0);
+    await as(STAFF);
+    await call("save_person", "student", ravi, { phone: PHONE.ravi });
+    await as(RAVI);
+    await call("whoami");
+  });
+
+  it("a password someone else set on this number is wiped at the first login", async () => {
+    await as(null, "admin");
+    const id = "20000000-0000-4000-8000-000000000009";
+    await db.query("insert into auth.users (id, phone, encrypted_password) values ($1, '919800000090', 'a stranger chose this')", [id]);
+    await as(STAFF);
+    const kid = (await call("save_person", "student", null, { name: "Victim", phone: "9800000090" })).id;
+    await as(id);
+    expect(await call("whoami")).toMatchObject({ student_id: kid });
+    await as(null, "admin");
+    expect(await row("select encrypted_password from auth.users where id = $1", [id])).toEqual({ encrypted_password: null });
+  });
+});
+
 describe("my own details", () => {
   it("a student edits name, room and food; never the phone, and only their own", async () => {
     await as(ASHA);
@@ -135,7 +196,7 @@ describe("my own details", () => {
     expect(await call("update_my_profile", "student", { name: "Asha", food_pref: "stones" })).toMatchObject({ reason: "bad_details" });
     expect(await call("update_my_profile", "admin", { name: "Boss", job_title: "Boss" })).toMatchObject({ reason: "not_linked" });
     await as(RAVI);
-    expect(await call("my_profile")).toMatchObject({ student: { name: "Ravi", room: "R-2" } });
+    expect(await call("my_profile")).toMatchObject({ student: { name: "Ravi", room: "R-3" } });
   });
 
   it("an admin edits name and job title", async () => {
@@ -172,6 +233,34 @@ describe("my meal history", () => {
   });
 });
 
+it("history keeps what I paid for across a pause, and invents nothing during it", async () => {
+  await as(null, "admin");
+  const asha = await idOf("students", PHONE.asha);
+  await db.query("update students set active_since = now() - interval '30 days' where id = $1", [asha]);
+  const add = async (hours: number) =>
+    (await row<{ id: string }>("insert into meals (hostel_id, date, type, cutoff_at, price_paise) values ($1, (now() at time zone 'Asia/Kolkata')::date - 12 - $2::int, 'snacks', now() - make_interval(hours => $2::int), 2500) returning id", [HOSTEL, hours])).id;
+  const paid = await add(5);
+  await db.query("insert into wallet_transactions (student_id, amount_paise, kind, status, meal_id) values ($1, 2500, 'meal', 'paid', $2)", [asha, paid]);
+  const listed = async () => {
+    await as(ASHA);
+    const d = await row<{ a: string; b: string }>("select (current_date - 40)::text as a, current_date::text as b");
+    return (await call<{ id: string }[]>("my_history", d.a, d.b)).map((h) => h.id);
+  };
+  await as(STAFF);
+  await call("save_person", "student", asha, { active: false });
+  await as(null, "admin");
+  const during = await add(2);
+  expect(await listed()).toContain(paid);
+  expect(await listed()).not.toContain(during);
+  await as(STAFF);
+  await call("save_person", "student", asha, { active: true });
+  expect(await listed()).toContain(paid);
+  expect(await listed()).not.toContain(during);
+  await as(null, "admin");
+  await db.query("delete from wallet_transactions where meal_id = $1", [paid]);
+  await db.query("delete from meals where id = any($1)", [[paid, during]]);
+});
+
 describe("login codes from the mess office", () => {
   const make = async (admin: string, kind: "student" | "admin", person: string, phone: string, hash = "good") => {
     await as(null, "service_role");
@@ -191,11 +280,11 @@ describe("login codes from the mess office", () => {
     expect(await use(PHONE.asha, "second")).toEqual({ ok: false });
   });
 
-  it("dies after 5 wrong tries and after 10 minutes", async () => {
+  it("a stranger's wrong tries can't kill it, but 10 minutes do", async () => {
     const asha = await idOf("students", PHONE.asha);
     await make(STAFF, "student", asha, PHONE.asha);
-    for (let i = 0; i < 5; i++) expect(await use(PHONE.asha, "wrong")).toEqual({ ok: false });
-    expect(await use(PHONE.asha)).toEqual({ ok: false });
+    for (let i = 0; i < 20; i++) expect(await use(PHONE.asha, "wrong")).toEqual({ ok: false });
+    expect(await use(PHONE.asha)).toMatchObject({ ok: true });
     await make(STAFF, "student", asha, PHONE.asha);
     await as(null, "admin");
     await db.query("update login_codes set expires_at = now() - interval '1 second'");
@@ -264,6 +353,37 @@ describe("menu and serving times", () => {
     await call("ensure_meals", HOSTEL, 10);
     expect(await dishes(await meal(HOSTEL, 8))).toEqual(["Rajma chawal", "Boiled egg"]);
     expect(await dishes(await meal(HOSTEL, 6))).toHaveLength(1); // nothing a week earlier: a sample dish
+  });
+
+  it("an emptied menu stays empty next week, and a gap of weeks doesn't lose the menu", async () => {
+    await as(null, "admin");
+    const old = async (days: number, items: string[]) => {
+      const m = (await row<{ id: string }>("insert into meals (hostel_id, date, type, cutoff_at, price_paise) values ($1, (now() at time zone 'Asia/Kolkata')::date - $2::int, 'dinner', now() - make_interval(days => $2::int), 0) returning id", [OTHER, days])).id;
+      for (const [i, n] of items.entries()) await db.query("insert into menu_items (meal_id, name, diet_tag, position) values ($1, $2, 'veg', $3)", [m, n, i]);
+    };
+    await db.query("delete from meals where hostel_id = $1", [OTHER]);
+    await old(5, []); // same weekday as in 2 days
+    await old(18, ["Typed long ago"]); // same weekday as in 3 days, 3 weeks back
+    await as(null, "service_role");
+    await call("ensure_meals", OTHER, 6);
+    await as(null, "admin");
+    const at = async (n: number) => dishes((await row<{ id: string }>("select id from meals where hostel_id = $1 and type = 'dinner' and date = (now() at time zone 'Asia/Kolkata')::date + $2::int", [OTHER, n])).id);
+    expect(await at(2)).toEqual([]);
+    expect(await at(3)).toEqual(["Typed long ago"]);
+  });
+
+  it("doesn't let one admin wipe another's menu from an old screen", async () => {
+    const id = await meal(HOSTEL, 1);
+    await as(STAFF);
+    const seen = [{ name: "Rajma chawal", diet_tag: "veg" }, { name: "Boiled egg", diet_tag: "egg" }];
+    await call("set_menu", id, seen);
+    await as(HEAD);
+    expect(await call("set_menu", id, [{ name: "Biryani", diet_tag: "nonveg" }], seen)).toEqual({ ok: true });
+    await as(STAFF);
+    expect(await call("set_menu", id, [...seen, { name: "Curd", diet_tag: "veg" }], seen)).toEqual({ ok: false, reason: "changed", now: [{ name: "Biryani", diet_tag: "nonveg" }] });
+    expect(await dishes(id)).toEqual(["Biryani"]);
+    await as(STAFF);
+    await call("set_menu", id, seen);
   });
 
   it("refuses bad dishes, past meals, and everyone else", async () => {

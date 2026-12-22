@@ -102,8 +102,8 @@ In the app choose **Admin**, type your number, then **I have a code from the mes
 Run the same command again whenever you need a new code. The demo admin is paused.
 
 **2. Add students and other admins** in the app under **People**. Tap a person, then
-**Make a login code**, and read it out or send it. Each code works once, for 10 minutes,
-and dies after 5 wrong tries. Only the head admin can add admins or make codes for them.
+**Make a login code** (like K7QM-4XPD), and read it out or send it. Each code works once,
+for 10 minutes. Only the head admin can add admins or make codes for them.
 
 **3. Before real people use it**, remove the test numbers in Supabase (Authentication >
 Sign In / Providers > Phone). Their codes are printed in this public file.
