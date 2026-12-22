@@ -29,8 +29,10 @@ it is**. The full plan is in [plan.md](plan.md).
 | `supabase/migrations/0001_init.sql` | Tables, table access, **RLS on every table**, booking and money functions |
 | `supabase/migrations/0002_counter.sql` | Counter sync and "plates served" functions |
 | `supabase/migrations/0003_round2_fixes.sql` | Brings the meal-cutoff fix to databases set up before it |
+| `supabase/migrations/0004_meal_jobs.sql` | The background job: next week's meals, cutoff charge, nightly clean-up |
 | `supabase/seed.sql` | A fake hostel with 2,000 fake students and a week of meals |
 | `scripts/db-setup.mjs` | `npm run db:setup`: runs all of the above on your Supabase project |
+| `scripts/db-schedule.mjs` | `npm run db:schedule`: turns the background job on or off, or shows how it's going |
 | `app/` | Screens: `/login`, `/` (Today), `/loom`, `/pass`, `/wallet`, `/manager`, `/counter` |
 | `app/api/` | Server routes: top-up, Razorpay webhook, re-check, Meal Pass, counter sync, cron |
 | `app/sw.js/route.ts` | The offline helper (service worker), new version every build |
@@ -77,7 +79,7 @@ npm test
    - Mess manager: **90000 00000**, code **654321** (lands on Headcount)
 
 **Changing the database later:** never edit a file in `supabase/migrations` that has
-already run. Add a new one with the next number (`0004_...sql`) and run
+already run. Add a new one with the next number (`0005_...sql`) and run
 `npm run db:setup` again. It stops with a message if an applied file was edited.
 
 To log in with your own number, add yourself as a student (10 digits are fine, 91
@@ -132,14 +134,32 @@ for it). Log in there once as the mess manager, **while online**, over https.
   confirms a payment that was marked failed, it is still credited (once).
 - Going live needs Razorpay business verification. Stay in test mode for the pilot.
 
-## The background job (cron)
+## The background job
 
-`/api/cron/close-meals` does three things: adds the coming week's meals (so meals
-never run out), charges meals whose cutoff has passed (skipped meals are free), and
-re-checks top-ups stuck in "pending". Call it every 5 minutes with the header
-`Authorization: Bearer <CRON_SECRET>` from any scheduler (Supabase `pg_cron` +
-`pg_net`, GitHub Actions, or cron-job.org). Running it twice never charges twice.
-Until a scheduler is set up, re-running `npm run db:setup` also adds the coming week.
+Every few minutes something has to add the coming week's meals (so meals never run
+out) and charge the meals whose cutoff has passed (skipped meals are free). The
+database can do this by itself, with Supabase's built-in timer. No website or PC has
+to stay on.
+
+Turn it on (run `npm run db:setup` once before, so the database has the job):
+
+```powershell
+npm run db:schedule
+```
+
+- **It charges wallets.** Meals already past their cutoff are charged first.
+- See how it's going: `npm run db:schedule status`. It shows the last run, anything
+  that failed, and how many meals are still waiting.
+- Turn it off: `npm run db:schedule off`.
+- No student is ever charged twice for a meal, however often the job runs. If one meal
+  fails, the others still go through and that one is tried again 5 minutes later.
+- Someone added (or un-paused) after a cutoff pays for that meal only if they ate it.
+- Every night at 3 am it also deletes week-old records of taps and of its own runs.
+
+**Stuck top-ups** need Razorpay, which the database can't ask. The Wallet screen
+re-checks them when the student opens it. Once the site is online, any scheduler can
+also call `/api/cron/close-meals` with the header `Authorization: Bearer <CRON_SECRET>`:
+it runs the same meal job and re-checks every stuck top-up.
 
 ## Load test (Phase 1 gate)
 
@@ -162,8 +182,6 @@ Pass = p95 under 500 ms, under 1% errors, and no student with two rows for one m
   signals, not statistics.
 - Live counts come from one indexed query. Upstash Redis is in the plan, but only if
   the load test shows it's needed.
-- `idempotency_keys` grows with every tap; add a nightly clean-up of keys older than
-  a week before the pilot.
 - Meal cutoff times and prices in `ensure_meals` are placeholders until the mess
   manager decides.
 - Personal data (DPDP Act): keep only name, phone and room, ask consent, allow

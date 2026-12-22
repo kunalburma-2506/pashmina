@@ -2,7 +2,7 @@
 // step. PGlite pretends to be a Postgres server over TCP, and a tiny HTTP server
 // pretends to be Supabase's admin API (it only needs to create the manager login).
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -139,6 +139,15 @@ describe("npm run db:setup", () => {
     expect(r.ok).toBe(false);
     expect(r.out).toContain("older Pashmina version");
     expect(r.out).toContain("drop schema public cascade");
+  }, 120_000);
+
+  it("accepts a database where every file was pasted into the SQL editor by hand", async () => {
+    await db.exec("drop schema public cascade; create schema public;");
+    const dir = join(root, "supabase/migrations");
+    for (const f of readdirSync(dir).filter((x) => x.endsWith(".sql")).sort()) await db.exec(readFileSync(join(dir, f), "utf8"));
+    const r = await setup();
+    expect(r.ok, r.out).toBe(true);
+    expect(r.out).toContain("2000 students");
   }, 120_000);
 
   it("takes the password on its own line, special characters and all", async () => {

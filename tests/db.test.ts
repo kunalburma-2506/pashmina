@@ -75,6 +75,8 @@ beforeAll(async () => {
   await db.exec(supabaseOldDefaults);
   await db.exec(migration);
   await db.exec(seed);
+  // The fake students have lived here for a month (the charge skips anyone who joined after a cutoff).
+  await db.exec("update students set active_since = now() - interval '30 days'");
 
   // Two test students with real auth users, a manager, and a stranger.
   await db.exec(`
@@ -570,7 +572,7 @@ describe("audit fixes: access, phones, wallets, meals, whoami", () => {
   it("the cutoff charge also charges a student whose wallet row was missing", async () => {
     await asAdmin();
     const student = (
-      await one<{ id: string }>("insert into students (name, phone, hostel_id) values ('No Wallet', '9811111111', $1) returning id", [HOSTEL])
+      await one<{ id: string }>("insert into students (name, phone, hostel_id, active_since) values ('No Wallet', '9811111111', $1, now() - interval '30 days') returning id", [HOSTEL])
     ).id;
     await db.query("delete from wallets where student_id = $1", [student]);
     const meal = (
@@ -609,5 +611,120 @@ describe("round 2: meals are never created after their cutoff", () => {
     await asAdmin();
     const balances = (await db.query<{ b: number }>("select balance_paise::int as b from wallets w join students s on s.id = w.student_id where s.hostel_id = $1", [hostel])).rows;
     expect(balances.map((r) => r.b)).toEqual([100000, 100000]);
+  });
+});
+
+describe("the background job (run_meal_jobs)", () => {
+  type JobResult = { ok: boolean; mealsAdded: number; mealsClosed: number; charged: number; waiting: number; errors: { step: string; id: string; error: string }[] };
+  const runJob = async () => {
+    await asUser(null, "service_role");
+    const r = (await one<{ r: JobResult }>("select run_meal_jobs() as r")).r;
+    await asAdmin();
+    return r;
+  };
+  const openDueMeals = async () => (await one<{ n: number }>("select count(*)::int as n from meals where not closed and cutoff_at <= now()")).n;
+  const balance = async (phone: string) =>
+    (await one<{ b: number }>("select balance_paise::int as b from wallets w join students s on s.id = w.student_id where s.phone = $1", [phone])).b;
+  /** A hostel with two students, one of whom skips, and meals whose cutoffs are the given hours ago. */
+  async function lateHostel(tag: string, hoursAgo: number[]) {
+    await asAdmin();
+    const hostel = (await one<{ id: string }>("insert into hostels (name) values ($1) returning id", [`Late House ${tag} (fake)`])).id;
+    await db.query("insert into students (name, phone, hostel_id, active_since) values ('Eats', $2, $1, now() - interval '30 days'), ('Skips', $3, $1, now() - interval '30 days')", [hostel, `9198333${tag}01`, `9198333${tag}02`]);
+    const meals: string[] = [];
+    for (const [i, h] of hoursAgo.entries()) {
+      const m = await one<{ id: string }>(
+        "insert into meals (hostel_id, date, type, cutoff_at, price_paise) values ($1, (now() at time zone 'Asia/Kolkata')::date - 10 - $2::int, 'lunch', now() - make_interval(hours => $3::int), 7000) returning id",
+        [hostel, i, h],
+      );
+      meals.push(m.id);
+      await db.query("insert into bookings (student_id, meal_id, status) select id, $1, 'skipped' from students where phone = $2", [m.id, `9198333${tag}02`]);
+    }
+    return { hostel, meals, eats: `9198333${tag}01`, skips: `9198333${tag}02` };
+  }
+
+  it("catches up on every missed meal in one run, charges only who didn't skip, and adds next week's meals", async () => {
+    await runJob(); // clear anything the earlier tests left open
+    const h = await lateHostel("100", [30, 6, 1]); // the job was off for more than a day
+    const r = await runJob();
+    expect(r).toMatchObject({ ok: true, mealsClosed: 3, charged: 3, errors: [] });
+    expect(r.mealsAdded).toBeGreaterThan(20); // the new hostel had no coming meals at all
+    expect(await balance(h.eats)).toBe(-21000);
+    expect(await balance(h.skips)).toBe(0);
+    expect(await openDueMeals()).toBe(0);
+
+    // Running it again straight away changes nothing.
+    expect(await runJob()).toMatchObject({ ok: true, mealsAdded: 0, mealsClosed: 0, charged: 0 });
+    expect(await balance(h.eats)).toBe(-21000);
+  });
+
+  it("one meal that fails doesn't stop the others, is reported, and is retried next time", async () => {
+    const h = await lateHostel("200", [5, 4, 3]);
+    await db.exec(`
+      create function public.test_break() returns trigger language plpgsql as $$
+      begin if new.meal_id = '${h.meals[1]}' then raise exception 'test: broken meal'; end if; return new; end $$;
+      create trigger test_break before insert on public.wallet_transactions for each row execute function public.test_break();`);
+    const r = await runJob();
+    expect(r.ok).toBe(false);
+    expect(r.mealsClosed).toBe(2);
+    expect(r.errors).toEqual([{ step: "close_meal", id: h.meals[1], error: "test: broken meal" }]);
+    expect(await balance(h.eats)).toBe(-14000); // the broken meal took no money
+    const bad = await one<{ ok: Date | null; run: Date }>("select last_ok_at as ok, last_run_at as run from job_status where name = 'meals'");
+    expect(bad.ok!.getTime()).toBeLessThan(bad.run.getTime()); // "last good run" stays at the earlier one
+
+    await db.exec("drop trigger test_break on public.wallet_transactions; drop function public.test_break();");
+    expect(await runJob()).toMatchObject({ ok: true, mealsClosed: 1, charged: 1 });
+    expect(await balance(h.eats)).toBe(-21000);
+    const good = await one<{ same: boolean }>("select last_ok_at = last_run_at as same from job_status where name = 'meals'");
+    expect(good.same).toBe(true);
+  });
+
+  it("someone who joined or came back after a cutoff pays only for what they ate", async () => {
+    const h = await lateHostel("300", [50, 26, 2]);
+    await db.query("insert into students (name, phone, hostel_id) values ('New Today', '919833330003', $1)", [h.hostel]);
+    await db.query("insert into students (name, phone, hostel_id, active, active_since) values ('Was Away', '919833330004', $1, false, now() - interval '30 days')", [h.hostel]);
+    await db.query("update students set active = true where phone = '919833330004'"); // back from a pause, just now
+    // The new student was served at the last of the three meals.
+    await db.query("insert into bookings (student_id, meal_id, status) select id, $1, 'consumed' from students where phone = '919833330003'", [h.meals[2]]);
+    expect((await runJob()).ok).toBe(true);
+    expect(await balance("919833330003")).toBe(-7000);
+    expect(await balance("919833330004")).toBe(0);
+    expect(await balance(h.eats)).toBe(-21000);
+  });
+
+  it("a long backlog is worked off over several runs, keeping what is done", async () => {
+    const h = await lateHostel("400", [9, 8, 7, 6]);
+    // Make every charge slow, so the 4-second budget runs out part-way.
+    await db.exec(`
+      create function public.test_slow() returns trigger language plpgsql as $$
+      begin if new.meal_id = any('{${h.meals.join(",")}}'::uuid[]) then perform pg_sleep(2.2); end if; return new; end $$;
+      create trigger test_slow before insert on public.wallet_transactions for each row execute function public.test_slow();`);
+    const first = await runJob();
+    expect(first).toMatchObject({ ok: true, mealsClosed: 2, waiting: 2 });
+    expect(await balance(h.eats)).toBe(-14000);
+    await db.exec("drop trigger test_slow on public.wallet_transactions; drop function public.test_slow();");
+    expect(await runJob()).toMatchObject({ mealsClosed: 2, waiting: 0 });
+    expect(await balance(h.eats)).toBe(-28000);
+  }, 30_000);
+
+  it("only the server can run the jobs or read how they went", async () => {
+    for (const [user, role] of [[ASHA_USER, "authenticated"], [MANAGER_USER, "authenticated"], [null, "anon"]] as const) {
+      await asUser(user, role);
+      await expect(db.query("select run_meal_jobs()")).rejects.toThrow(/permission denied/);
+      await expect(db.query("select run_nightly_cleanup()")).rejects.toThrow(/permission denied/);
+      await expect(db.query("select * from job_status")).rejects.toThrow(/permission denied/);
+    }
+    await asAdmin();
+  });
+
+  it("the nightly clean-up forgets taps older than a week and nothing else", async () => {
+    await asAdmin();
+    await db.query("delete from idempotency_keys");
+    await db.query(
+      "insert into idempotency_keys (key, student_id, result, created_at) select k, (select id from students limit 1), '{}', now() - a from (values ('old', interval '8 days'), ('recent', interval '6 days'), ('new', interval '0')) as v(k, a)",
+    );
+    await asUser(null, "service_role");
+    expect((await one<{ n: number }>("select run_nightly_cleanup() as n")).n).toBe(1);
+    await asAdmin();
+    expect((await db.query<{ key: string }>("select key from idempotency_keys order by key")).rows.map((r) => r.key)).toEqual(["new", "recent"]);
   });
 });

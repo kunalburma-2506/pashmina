@@ -11,29 +11,15 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
+import { buildDbUrl, clientOptions, connectionHint, PASSWORD_MISSING } from "./db-url.mjs";
 
 const DEMO_MANAGER_PHONE = "919000000000";
 const DEMO_STUDENT_PHONE = "919999000001";
 const HOSTEL_ID = "00000000-0000-4000-8000-000000000001";
 
-/**
- * The connection string. If the password is given on its own line
- * (SUPABASE_DB_PASSWORD), it is put into the address here, with special
- * characters (@ # / ? :) encoded automatically.
- */
-function buildDbUrl() {
-  const raw = process.env.SUPABASE_DB_URL?.trim();
-  const password = process.env.SUPABASE_DB_PASSWORD;
-  if (!raw) return null;
-  const hasPlaceholder = /\[YOUR[-_A-Z]*PASSWORD\]/i.test(raw);
-  if (!password) return hasPlaceholder ? "" : raw;
-  const u = new URL(raw.replace(/\[YOUR[-_A-Z]*PASSWORD\]/i, "x"));
-  u.password = encodeURIComponent(password);
-  return u.toString();
-}
 const dbUrl = buildDbUrl();
 if (dbUrl === "") {
-  console.error("SUPABASE_DB_URL still shows [YOUR-PASSWORD]: put your database password on the SUPABASE_DB_PASSWORD line in .env.local.");
+  console.error(PASSWORD_MISSING);
   process.exit(1);
 }
 const apiUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.replace(/\/+$/, "");
@@ -50,9 +36,7 @@ if (missing.length) {
   process.exit(1);
 }
 
-// Supabase needs SSL; a local test database (localhost) does not.
-const isLocal = /@(localhost|127\.0\.0\.1)[:/]/.test(dbUrl);
-const client = new pg.Client({ connectionString: dbUrl, ssl: isLocal ? false : { rejectUnauthorized: false } });
+const client = new pg.Client(clientOptions(dbUrl));
 
 // If a database was set up by hand (SQL editor) before this script, recognise what
 // is already there instead of failing on "already exists".
@@ -60,6 +44,7 @@ const client = new pg.Client({ connectionString: dbUrl, ssl: isLocal ? false : {
 const ALREADY_THERE = {
   "0001_init.sql": "select to_regprocedure('public.ensure_meals(uuid,integer)') is not null as done",
   "0002_counter.sql": "select to_regprocedure('public.record_meal_passes(jsonb,text,uuid)') is not null as done",
+  "0004_meal_jobs.sql": "select to_regprocedure('public.run_nightly_cleanup()') is not null as done",
 };
 
 async function adminFetch(path, init = {}) {
@@ -179,14 +164,8 @@ Then: npm run dev  and log in at http://localhost:3000
 main()
   .catch((e) => {
     console.error(`\nSetup failed: ${e.message}`);
-    if (["ENOTFOUND", "ENETUNREACH", "EAI_AGAIN"].includes(e.code)) {
-      console.error(
-        "Hint: use the 'Session pooler' connection string (Supabase > Connect), not 'Direct connection'.\n" +
-          "The direct one needs IPv6, which most home and hostel networks don't have.",
-      );
-    } else if (/password authentication failed/i.test(e.message)) {
-      console.error("Hint: the database password is wrong. Check SUPABASE_DB_PASSWORD in .env.local (Supabase > Project Settings > Database lets you reset it).");
-    }
+    const hint = connectionHint(e);
+    if (hint) console.error(hint);
     process.exitCode = 1;
   })
   .finally(() => client.end().catch(() => {}));

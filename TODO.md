@@ -38,4 +38,6 @@
         Needs a phone that is NOT giving this PC its internet: airplane mode would cut off
         the PC too. Close old Pashmina tabs first; each test link has a new address.
 - [ ] Razorpay **test** keys in `.env.local` to try top-ups.
-- [ ] A scheduler for `/api/cron/close-meals` (cutoff charges, next week's meals).
+- [x] A scheduler for the background job (cutoff charges, next week's meals): built and tested.
+- [ ] **Turn it on** for the real database: `npm run db:setup`, then `npm run db:schedule`.
+      It starts charging wallets, so it is your decision.
