@@ -4,7 +4,8 @@ import { usePathname } from "next/navigation";
 
 /**
  * Ask the offline helper to keep the code files this page has loaded. onReady runs
- * only when the helper of THIS app version confirms everything was saved.
+ * only when the helper has checked that this page, with every code file it needs, is
+ * saved on this phone.
  */
 export function keepLoadedFilesOffline(onReady?: () => void) {
   if (!("serviceWorker" in navigator)) return;
@@ -17,12 +18,18 @@ export function keepLoadedFilesOffline(onReady?: () => void) {
         .filter((u) => u.startsWith(`${location.origin}/_next/static/`));
       const channel = new MessageChannel();
       channel.port1.onmessage = (e) => {
-        if (e.data?.ok && e.data?.build === process.env.PASHMINA_BUILD_ID) onReady?.();
+        if (e.data?.ok) onReady?.();
       };
-      worker?.postMessage({ type: "cache-urls", urls: [...urls, location.origin + location.pathname] }, [channel.port2]);
+      worker?.postMessage(
+        { type: "cache-urls", urls, path: location.pathname, build: process.env.PASHMINA_BUILD_ID },
+        [channel.port2],
+      );
     })
     .catch(() => {});
 }
+
+const RETRY_MS = 30_000;
+const UPDATE_CHECK_MS = 30 * 60_000;
 
 // Installs the offline helper (/sw.js) so the app opens even on bad hostel wifi,
 // and after each page change asks it to keep that page and its code files.
@@ -31,9 +38,29 @@ export default function RegisterServiceWorker() {
   const pathname = usePathname();
 
   useEffect(() => {
-    if ("serviceWorker" in navigator && process.env.NODE_ENV === "production") {
-      navigator.serviceWorker.register("/sw.js").catch(() => {});
-    }
+    if (!("serviceWorker" in navigator) || process.env.NODE_ENV !== "production") return;
+    // Installing needs every page and code file, so on bad wifi it can fail. The
+    // browser only tries again after a reload, and a counter stays open all day: so
+    // keep trying until it's there, and look for a new version now and then.
+    let lastCheck = Date.now();
+    const install = () => navigator.serviceWorker.register("/sw.js").catch(() => {});
+    const check = async () => {
+      if (!navigator.onLine) return;
+      const reg = await navigator.serviceWorker.getRegistration().catch(() => undefined);
+      if (!reg) {
+        install();
+      } else if (reg.active && !reg.installing && Date.now() - lastCheck > UPDATE_CHECK_MS) {
+        lastCheck = Date.now();
+        reg.update().catch(() => {});
+      }
+    };
+    install();
+    const id = setInterval(check, RETRY_MS);
+    window.addEventListener("online", check);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener("online", check);
+    };
   }, []);
 
   useEffect(() => {

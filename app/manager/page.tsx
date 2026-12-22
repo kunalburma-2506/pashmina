@@ -124,7 +124,8 @@ export default function ManagerPage() {
   return (
     <Shell title="Headcount" subtitle={hostel?.name ?? "mess manager"} hideNav supabase={supabase}>
       {notManager && <p className="note">This login isn&apos;t the mess manager for any hostel.</p>}
-      {hostel && (
+      {/* Always there, also with no signal: the counter is the screen that works offline. */}
+      {!notManager && (
         <Link className="button" href="/counter" style={{ display: "inline-block", textDecoration: "none" }}>
           Open the counter (scan Meal Passes)
         </Link>

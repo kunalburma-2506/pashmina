@@ -486,7 +486,7 @@ export default function CounterPage() {
           <div className="counter-status">
             <span className={`dot ${online ? "on" : "off"}`} aria-hidden /> {online ? "Online" : "Offline: still checking passes"}
             {lastSync && online && ` · sent ${istTime(lastSync)}`}
-            {offlineReady && " · ready for offline"}
+            {offlineReady ? " · ready for offline" : online && " · not saved for offline yet"}
           </div>
         </div>
         <label className="counter-meal">

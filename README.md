@@ -114,7 +114,8 @@ for it). Log in there once as the mess manager, **while online**, over https.
   the manager login), marks the meal as eaten, and flags these for the mess office:
   a pass already used at **another** counter, a student who had **skipped** that meal,
   a **paused** account, and passes sent more than a week late.
-- "Ready for offline" at the top means the page itself is saved on the phone.
+- "Ready for offline" at the top means the page itself is saved on the phone. While it says
+  "not saved for offline yet", keep the counter online; it keeps trying by itself.
 - A USB/Bluetooth QR scanner works anywhere on the page (still over https).
 - If the login expires while offline, it keeps checking passes and sends them after
   the next login.

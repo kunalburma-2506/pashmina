@@ -3,13 +3,16 @@
 //   Pages: network first, but after 3 s on bad wifi the saved copy is shown.
 //   Code files (/_next/static): saved copy first (their names change every build).
 //   API calls and Supabase are never cached (money and bookings must be live).
-//   Error pages are never saved as the offline copy.
+//   Error pages are never saved as the offline copy, and neither are pages of another
+//   app version: a page only works together with the code files of its own version.
 export const dynamic = "force-static";
 
 const SCRIPT = String.raw`
 const CACHE = "pashmina-__BUILD__";
 const SHELL = ["/", "/loom", "/pass", "/wallet", "/login", "/counter", "/manager", "/manifest.webmanifest", "/icon.svg"];
 const NAV_TIMEOUT_MS = 3000;
+const FETCH_TIMEOUT_MS = 30000;
+const BUILD_TAG = '<meta name="pashmina-build" content="__BUILD__"';
 
 const OFFLINE_PAGE =
   '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
@@ -21,29 +24,67 @@ function okToSave(res) {
   return res && res.ok && res.type === "basic";
 }
 
+// One missed request on bad wifi shouldn't lose the whole install: three tries each.
+async function fetchToSave(url, options) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const res = await fetch(url, { ...options, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      if (!okToSave(res)) throw new Error("status " + res.status);
+      // Download all of it here, so a connection that drops halfway is tried again too,
+      // and the time limit can't cut it off later.
+      const body = await res.blob();
+      return new Response(body, { status: res.status, headers: res.headers });
+    } catch (e) {
+      if (attempt === 3) throw new Error("could not save " + url + ": " + e);
+      await new Promise((r) => setTimeout(r, attempt * 1000));
+    }
+  }
+}
+
+function isPage(res) {
+  return (res.headers.get("content-type") || "").includes("text/html");
+}
+
+// The code files a page's HTML asks for.
+const ASSET_RE = /(?:\/_next\/)?static\/(?:chunks|css|media)\/[^"'\\\s)<>]+/g;
+function assetsIn(html) {
+  return [...new Set([...html.matchAll(ASSET_RE)].map((m) => "/_next/" + m[0].replace(/^\/_next\//, "")))];
+}
+
+// Keep a page's newest copy, if it is from this app version.
+async function savePage(c, path, res) {
+  const html = await res.clone().text();
+  if (!html.includes(BUILD_TAG)) return false;
+  await c.put(path, res);
+  return true;
+}
+
+// Will this page open with no internet? True only if the saved page and every code
+// file it asks for are really here.
+async function worksOffline(c, path) {
+  const saved = await c.match(path);
+  if (!saved) return false;
+  const found = await Promise.all(assetsIn(await saved.text()).map((a) => c.match(a)));
+  return found.every(Boolean);
+}
+
 // Save every page AND all the code files it needs. If anything fails, the install
 // fails and the previous version (with its complete saved copies) stays in charge,
 // so an update can never leave a half-saved counter behind.
-const ASSET_RE = /(?:\/_next\/)?static\/(?:chunks|css|media)\/[^"'\\\s)<>]+/g;
 async function precacheEverything() {
   const c = await caches.open(CACHE);
   for (const page of SHELL) {
-    const res = await fetch(page, { cache: "no-store" });
-    if (!okToSave(res)) throw new Error("could not save " + page);
-    if ((res.headers.get("content-type") || "").includes("text/html")) {
-      const html = await res.clone().text();
-      const assets = new Set();
-      for (const m of html.matchAll(ASSET_RE)) assets.add("/_next/" + m[0].replace(/^\/_next\//, ""));
-      await Promise.all(
-        [...assets].map(async (a) => {
-          if (await c.match(a)) return;
-          const r = await fetch(a);
-          if (!okToSave(r)) throw new Error("could not save " + a);
-          await c.put(a, r);
-        }),
-      );
+    const res = await fetchToSave(page, { cache: "no-store" });
+    if (!isPage(res)) {
+      await c.put(page, res);
+      continue;
     }
-    await c.put(page, res);
+    await Promise.all(
+      assetsIn(await res.clone().text()).map(async (a) => {
+        if (!(await c.match(a))) await c.put(a, await fetchToSave(a));
+      }),
+    );
+    if (!(await savePage(c, page, res))) throw new Error(page + " is from another app version");
   }
 }
 
@@ -61,8 +102,8 @@ self.addEventListener("activate", (event) => {
 });
 
 // A page can ask us to keep the code files it just loaded (files loaded before this
-// helper started were never seen by it). Only this site's /_next/static files and
-// its own pages are accepted.
+// helper started were never seen by it), and whether it will open with no internet.
+// Only this site's /_next/static files are accepted.
 self.addEventListener("message", (event) => {
   const data = event.data || {};
   if (data.type !== "cache-urls" || !Array.isArray(data.urls)) return;
@@ -70,30 +111,30 @@ self.addEventListener("message", (event) => {
     .filter((u) => {
       try {
         const x = new URL(u);
-        return x.origin === self.location.origin && (x.pathname.startsWith("/_next/static/") || SHELL.includes(x.pathname));
+        return x.origin === self.location.origin && x.pathname.startsWith("/_next/static/");
       } catch {
         return false;
       }
     })
     .slice(0, 300);
-  const save = (c, u) => {
-    const isStatic = new URL(u).pathname.startsWith("/_next/static/");
-    const get = () =>
-      fetch(u).then((res) => {
-        if (!okToSave(res)) return false;
-        return c.put(isStatic ? u : new URL(u).pathname, res).then(() => true);
-      });
-    return (isStatic ? c.match(u).then((hit) => !!hit || get()) : get()).catch(() => false);
-  };
-  event.waitUntil(
-    caches
-      .open(CACHE)
-      .then((c) => Promise.all(urls.map((u) => save(c, u))))
-      .then((done) => {
-        const saved = done.filter(Boolean).length;
-        if (event.ports[0]) event.ports[0].postMessage({ ok: saved === urls.length, saved, total: urls.length, build: "__BUILD__" });
+  const answer = async () => {
+    const c = await caches.open(CACHE);
+    // Files of a page from another version may be gone from the server; that's fine.
+    const kept = await Promise.all(
+      urls.map(async (u) => {
+        try {
+          if (!(await c.match(u))) await c.put(u, await fetchToSave(u));
+          return true;
+        } catch {
+          return false;
+        }
       }),
-  );
+    );
+    const sameVersion = data.build === "__BUILD__";
+    const ok = (await worksOffline(c, String(data.path))) && (!sameVersion || kept.every(Boolean));
+    if (event.ports[0]) event.ports[0].postMessage({ ok });
+  };
+  event.waitUntil(answer());
 });
 
 self.addEventListener("fetch", (event) => {
@@ -118,16 +159,21 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (req.mode === "navigate") {
+    // Keeps this helper awake until a page that arrives late is saved too.
+    let finished;
+    event.waitUntil(new Promise((resolve) => (finished = resolve)));
     event.respondWith(
       caches.open(CACHE).then(async (c) => {
         const saved = await c.match(url.pathname, { ignoreSearch: true });
         const network = fetch(req).then((res) => {
           if (okToSave(res)) {
-            c.put(url.pathname, res.clone());
+            savePage(c, url.pathname, res.clone()).catch(() => {}).then(finished);
             return res;
           }
+          finished();
           return saved || res; // a server error: prefer the good saved copy
         });
+        network.catch(finished);
         if (!saved) {
           return network.catch(() => new Response(OFFLINE_PAGE, { headers: { "Content-Type": "text/html; charset=utf-8" } }));
         }
