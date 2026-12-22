@@ -45,5 +45,5 @@
 - [ ] Real SMS codes: needs a paid Twilio account (see README, "Real people and login codes").
 - [ ] Razorpay **test** keys in `.env.local` to try top-ups.
 - [x] A scheduler for the background job (cutoff charges, next week's meals): built and tested.
-- [ ] **Turn it on** for the real database: `npm run db:setup`, then `npm run db:schedule`.
+- [ ] **Turn it on** for the real database (already set up): `npm run db:schedule`.
       It starts charging wallets, so it is your decision.
