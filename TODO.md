@@ -38,8 +38,8 @@
 - [x] New screens on a real phone: they open, and a camera scan reached the database in 3 seconds.
 - [x] Online on Vercel with its own https address (`npx vercel --prod` after every change).
       Checked there: login, login codes, offline pass, and an offline scan sent later.
-- [ ] Before real people use it: remove the test
-      numbers in Supabase (their codes are public in the README).
+- [x] The test numbers are removed from the real Supabase project (23 Dec 2026), so the codes in
+      the README no longer work there. To try the student side: People > a student > Make a login code.
 - [ ] Real SMS codes: needs a paid Twilio account (see README, "Real people and login codes").
 - [x] Top-ups work with Razorpay **test** keys (a pretend payment was added to the wallet).
 - [ ] Razorpay webhook (README, Payments): credits a payment even if the student closes the app

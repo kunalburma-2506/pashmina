@@ -81,7 +81,7 @@ npm test
    > **Phone** > switch it on. Pick Twilio as the SMS provider and type placeholder
    values (nothing is sent to test numbers). Under **Test phone numbers and OTPs**
    paste `919999000001=123456,919000000000=654321`, set "valid until" a few months
-   ahead, and save.
+   ahead, and save. Only for trying it out: remove them again before the app is public.
 6. **Run:** `npm run dev`, then open http://localhost:3000
    - Student: **99990 00001**, code **123456**
    - Admin: **90000 00000**, code **654321**
