@@ -1,6 +1,6 @@
-// For the owner, on this computer: make a phone number the head admin, and get a login code.
+// For the owner, on this computer: make a phone number the head admin, and get its login code.
 //   npm run head-admin 98XXXXXXXX
-// Run it again any time to get a new code for the same number. The head admin is the only
+// The code is permanent. Run it again only to replace the code (that logs the number out). The head admin is the only
 // one who can add other admins, and nobody can make a code for them from inside the app.
 import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
@@ -24,7 +24,7 @@ const rows = async (sql, params) => (await client.query(sql, params)).rows;
 
 async function main() {
   await client.connect();
-  if (!(await rows("select to_regclass('public.login_codes') is not null as yes"))[0].yes) throw new Error("Run npm run db:setup first, then this again.");
+  if (!(await rows("select to_regprocedure('public.end_logins(text[])') is not null and exists (select 1 from information_schema.columns where table_name = 'hostels' and column_name = 'starting_paise') as yes"))[0].yes) throw new Error("Run npm run db:setup first, then this again.");
   const hostels = await rows("select id, name, mess_manager_id from public.hostels order by id limit 2");
   if (hostels.length !== 1) throw new Error("This command is for a project with exactly one hostel.");
   const [hostel] = hostels;
@@ -63,10 +63,12 @@ async function main() {
       console.log(`  ✓ +91 ${phone.slice(2)} is now the head admin of ${hostel.name}`);
       if (old.length) console.log(`  ✓ the old head admin (${old[0].name}) is paused; switch them on again under People if you want`);
     }
+    // Replacing a permanent code: whoever used the old one must be out too.
+    await client.query("select public.end_logins(array[$1]) where exists (select 1 from public.login_codes where phone = $1 and expires_at is null)", [phone]);
     await client.query(
-      `insert into public.login_codes (phone, code_hash, created_by, expires_at) values ($1, $2, $3, now() + interval '10 minutes')
+      `insert into public.login_codes (phone, code_hash, created_by, expires_at) values ($1, $2, $3, null)
        on conflict (phone) do update set code_hash = excluded.code_hash, created_by = excluded.created_by,
-         created_at = now(), expires_at = excluded.expires_at, wrong_tries = 0, used_at = null`,
+         created_at = now(), expires_at = null, wrong_tries = 0, used_at = null`,
       [phone, hashLoginCode(phone, code, serviceKey), user.id],
     );
     await client.query("commit");
@@ -74,7 +76,7 @@ async function main() {
     await client.query("rollback");
     throw e;
   }
-  console.log(`\n  Login code: ${showCode(code)}\n\nIt works once, for 10 minutes. In the app choose Admin, type the number, then "I have a code".`);
+  console.log(`\n  Login code: ${showCode(code)}\n\nIt is permanent: keep it like a password. In the app choose Admin, type the number and this code.`);
 }
 
 main()

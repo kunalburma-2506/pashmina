@@ -1,5 +1,5 @@
-// Log in with a code from the mess office.
-// 1. The database checks the code (works once, for 10 minutes).
+// Log in with the personal code from the mess office.
+// 1. The database checks the code (it works until the office makes a new one).
 // 2. Supabase gives a one-time login ticket for that person, which the browser swaps
 //    for a normal login. Supabase only makes these tickets for email addresses, so the
 //    account gets a made-up one that can never receive mail (.invalid is reserved). It is
@@ -8,7 +8,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { hashLoginCode, normalCode, normalPhone } from "@/lib/server/loginCode.mjs";
 import { fail, serviceSupabase } from "@/lib/supabase/server";
 
-const WRONG = "That code didn't work. It may be wrong, used or older than 10 minutes. Ask the mess office for a new one.";
+const WRONG = "That number and code don't belong together. Check both, or ask the mess office for a new code.";
 const BUSY = "Couldn't log you in right now. Please try again in a moment.";
 
 export async function POST(req: Request) {
@@ -26,8 +26,7 @@ export async function POST(req: Request) {
     if (error) return fail(503, BUSY);
     if (!used.ok) return fail(403, WRONG);
 
-    // From here on the code is spent, so a failure means asking for a new one.
-    const again = "The code was right, but logging in failed. Please ask the mess office for a new code.";
+    const again = "The code is right, but logging in failed. Please try again in a moment.";
     let email = (used.email as string | null) || null;
     if (!email) {
       email = `${randomUUID()}@phone.pashmina.invalid`;

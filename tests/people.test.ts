@@ -308,16 +308,65 @@ describe("login codes from the mess office", () => {
     return call("use_login_code", phone, hash);
   };
 
-  it("works once, and a new code replaces the old one", async () => {
+  it("keeps working, until a new code replaces it", async () => {
     const asha = await idOf("students", PHONE.asha);
     expect(await make(STAFF, "student", asha, PHONE.asha, "first")).toMatchObject({ ok: true });
     expect(await make(STAFF, "student", asha, PHONE.asha, "second")).toMatchObject({ ok: true });
     expect(await use(PHONE.asha, "first")).toEqual({ ok: false });
-    expect(await use(PHONE.asha, "second")).toMatchObject({ ok: true, user_id: ASHA });
-    expect(await use(PHONE.asha, "second")).toEqual({ ok: false });
+    for (let i = 0; i < 3; i++) expect(await use(PHONE.asha, "second")).toMatchObject({ ok: true, user_id: ASHA });
+    await as(null, "admin");
+    await db.query("update login_codes set created_at = now() - interval '2 years', used_at = now() - interval '1 year'");
+    await as(null, "service_role");
+    await call("run_nightly_cleanup");
+    expect(await use(PHONE.asha, "second")).toMatchObject({ ok: true });
   });
 
-  it("a stranger's wrong tries can't kill it, but 10 minutes do", async () => {
+  it("a replaced code also ends the logins made with it; the first code of a person doesn't", async () => {
+    const asha = await idOf("students", PHONE.asha);
+    const open = async () => {
+      await as(null, "admin");
+      return (await row<{ n: number }>("select count(*)::int as n from auth.sessions where user_id = $1", [ASHA])).n;
+    };
+    await as(null, "admin");
+    await db.query("delete from login_codes where phone = $1", [PHONE.asha]);
+    await db.query("insert into auth.sessions (user_id) values ($1)", [ASHA]);
+    await make(STAFF, "student", asha, PHONE.asha);
+    expect(await open()).toBeGreaterThan(0);
+    await make(STAFF, "student", asha, PHONE.asha);
+    expect(await open()).toBe(0);
+  });
+
+  it("the list says who has a code; editing or pausing someone keeps it", async () => {
+    const staff = await idOf("admins", PHONE.staff);
+    const asha = await idOf("students", PHONE.asha);
+    await make(HEAD, "admin", staff, PHONE.staff);
+    await make(STAFF, "student", asha, PHONE.asha);
+    await as(HEAD);
+    for (const [kind, id] of [["admin", staff], ["student", asha]] as const) {
+      await call("save_person", kind, id, kind === "admin" ? { job_title: "Cook" } : { room: "R-8" });
+      await call("save_person", kind, id, { active: false });
+      await call("save_person", kind, id, { active: true });
+      const mine = (await call<{ id: string; has_code: boolean }[]>("list_people", kind, "")).find((p) => p.id === id);
+      expect(mine).toMatchObject({ has_code: true });
+      expect(JSON.stringify(mine)).not.toContain("good"); // nothing of the code itself
+    }
+    expect(await use(PHONE.staff)).toMatchObject({ ok: true });
+    expect(await use(PHONE.asha)).toMatchObject({ ok: true });
+  });
+
+  it("staff can't take the head admin's code away by listing their number as a student", async () => {
+    await as(null, "admin");
+    await db.query("insert into login_codes (phone, code_hash, created_by, expires_at) values ($1, 'head', $2, null) on conflict (phone) do update set code_hash = 'head', expires_at = null", [PHONE.head, HEAD]);
+    await as(STAFF);
+    const trick = (await call("save_person", "student", null, { name: "Trick", phone: PHONE.head })).id;
+    await call("save_person", "student", trick, { phone: "9800000093" });
+    await call("save_person", "student", trick, { phone: PHONE.head });
+    expect(await use(PHONE.head, "head")).toMatchObject({ ok: true });
+    await as(null, "admin");
+    await db.query("delete from students where id = $1", [trick]);
+  });
+
+  it("a stranger's wrong tries can't kill it; codes from before still run out", async () => {
     const asha = await idOf("students", PHONE.asha);
     await make(STAFF, "student", asha, PHONE.asha);
     for (let i = 0; i < 20; i++) expect(await use(PHONE.asha, "wrong")).toEqual({ ok: false });
@@ -468,4 +517,20 @@ describe("menu and serving times", () => {
     expect(["recorded", "rejected"]).toContain(today[0].result); // "rejected" only if no lunch today (after 10:30)
     await expect(call("record_meal_passes", [], "counter-1", ASHA)).rejects.toThrow(/not allowed/);
   });
+});
+
+it("test money: new students start with it, it shows in the wallet, and off means nothing", async () => {
+  await as(null, "admin");
+  await db.query("update hostels set starting_paise = 100000 where id = $1", [HOSTEL]);
+  const add = async (phone: string) => {
+    await as(STAFF);
+    const id = (await call("save_person", "student", null, { name: "Tester", phone })).id;
+    await as(null, "admin");
+    const w = await row<{ b: number }>("select balance_paise::int as b from wallets where student_id = $1", [id]);
+    const t = (await db.query<{ kind: string; a: number }>("select kind::text, amount_paise::int as a from wallet_transactions where student_id = $1", [id])).rows;
+    return [w.b, t];
+  };
+  expect(await add("9800000071")).toEqual([100000, [{ kind: "starting", a: 100000 }]]);
+  await db.query("update hostels set starting_paise = 0");
+  expect(await add("9800000072")).toEqual([0, []]);
 });

@@ -18,7 +18,9 @@ export const metadata: Metadata = {
   title: "Pashmina: hostel mess",
   description: "Meals on by default, skip in one tap, and always know where your money is.",
   manifest: "/manifest.webmanifest",
-  icons: { icon: "/icon.svg" },
+  icons: { icon: "/icon.svg", apple: "/icon-180.png" },
+  // On an iPhone home screen it opens like an app, under this name.
+  appleWebApp: { capable: true, title: "Pashmina", statusBarStyle: "black-translucent" },
   // Which app version made this page. The offline helper only saves pages of its own version.
   other: { "pashmina-build": process.env.PASHMINA_BUILD_ID ?? "dev" },
 };

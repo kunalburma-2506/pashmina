@@ -18,7 +18,11 @@ interface Person {
   job_title?: string;
   active: boolean;
   joined: boolean;
+  /** has a permanent login code */
+  has_code?: boolean;
   me?: boolean;
+  /** added just now: make their login code straight away */
+  fresh?: boolean;
 }
 const WHY: Record<string, string> = {
   bad_name: "Please type a name.",
@@ -109,7 +113,7 @@ export default function PeoplePage() {
                     {kind === "student" ? p.room && `, room ${p.room}` : p.job_title && `, ${p.job_title}`}
                   </span>
                 </span>
-                {!p.active ? <span className="chip bad">Paused</span> : p.me ? <span className="chip">You</span> : !p.joined && <span className="chip quiet">New</span>}
+                {!p.active ? <span className="chip bad">Paused</span> : p.me ? <span className="chip">You</span> : !p.has_code && <span className="chip quiet">No code</span>}
               </button>
             </li>
           ))}
@@ -124,9 +128,10 @@ export default function PeoplePage() {
               kind={kind}
               person={open === "new" ? null : open}
               supabase={supabase}
+              onCode={load}
               onSaved={(p, isNew) => {
                 say(isNew ? `${p.name} is added.` : "Saved.");
-                setOpen(isNew ? p : null); // a new person usually needs a code next
+                setOpen(isNew ? { ...p, fresh: true } : null); // shows their new login code
                 load();
               }}
             />
@@ -138,7 +143,7 @@ export default function PeoplePage() {
   );
 }
 
-function PersonForm({ kind, person, supabase, onSaved }: { kind: Kind; person: Person | null; supabase: SupabaseClient; onSaved: (p: Person, isNew: boolean) => void }) {
+function PersonForm({ kind, person, supabase, onSaved, onCode }: { kind: Kind; person: Person | null; supabase: SupabaseClient; onSaved: (p: Person, isNew: boolean) => void; onCode: () => void }) {
   const [d, setD] = useState({
     name: person?.name ?? "",
     phone: person ? person.phone.slice(2) : "",
@@ -165,7 +170,7 @@ function PersonForm({ kind, person, supabase, onSaved }: { kind: Kind; person: P
 
   return (
     <>
-      {person && person.active && !person.me && <LoginCode kind={kind} person={person} supabase={supabase} />}
+      {person && person.active && !person.me && <LoginCode kind={kind} person={person} supabase={supabase} onMade={onCode} />}
       <form onSubmit={(e) => { e.preventDefault(); save(); }}>
         <label htmlFor="p-name">Name</label>
         <input id="p-name" value={d.name} onChange={set("name")} maxLength={80} required autoComplete="off" />
@@ -194,21 +199,21 @@ function PersonForm({ kind, person, supabase, onSaved }: { kind: Kind; person: P
   );
 }
 
-/** Makes a login code to read out or send. It shows once and is never stored readable. */
-function LoginCode({ kind, person, supabase }: { kind: Kind; person: Person; supabase: SupabaseClient }) {
-  const [made, setMade] = useState<{ code: string; until: number } | null>(null);
-  const [left, setLeft] = useState(0);
+/** The person's permanent login code. It shows only when it is made, and is never stored readable. */
+function LoginCode({ kind, person, supabase, onMade }: { kind: Kind; person: Person; supabase: SupabaseClient; onMade: () => void }) {
+  const [code, setCode] = useState<string | null>(null);
+  const [sure, setSure] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const started = useRef(false);
 
   useEffect(() => {
-    if (!made) return;
-    const tick = () => setLeft(Math.max(0, Math.ceil((made.until - Date.now()) / 1000)));
-    tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
-  }, [made]);
+    if (!person.fresh || started.current) return;
+    started.current = true; // once, also when React runs effects twice
+    make();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only for someone added just now
+  }, []);
 
   async function make() {
     setBusy(true);
@@ -217,8 +222,10 @@ function LoginCode({ kind, person, supabase }: { kind: Kind; person: Person; sup
     try {
       const res = await apiFetch(supabase, "/api/admin/login-code", { method: "POST", body: JSON.stringify({ kind, personId: person.id }) });
       const body = (await res.json().catch(() => ({}))) as { code?: string; message?: string };
-      if (!res.ok || !body.code) setProblem(body.message ?? "Couldn't make a code.");
-      else setMade({ code: body.code, until: Date.now() + 10 * 60_000 }); // counted on this phone, whose clock may be off
+      if (!res.ok || !body.code) return setProblem(body.message ?? "Couldn't make a code.");
+      setCode(body.code);
+      setSure(false);
+      onMade();
     } catch (e) {
       setProblem(e instanceof NeedsLogin ? "Please log in again." : "No connection. Try again.");
     } finally {
@@ -227,7 +234,7 @@ function LoginCode({ kind, person, supabase }: { kind: Kind; person: Person; sup
   }
 
   async function share() {
-    const text = `Your Pashmina login code is ${made!.code}. It works once, for 10 minutes. Don't share it with anyone.`;
+    const text = `Pashmina, your hostel mess app: ${location.origin}\nChoose ${kind === "student" ? "Student" : "Admin"}, then type your number and your login code: ${code}\nThe code is only for you and always works. Keep it like a password.`;
     try {
       if (navigator.share) await navigator.share({ text });
       else {
@@ -241,23 +248,28 @@ function LoginCode({ kind, person, supabase }: { kind: Kind; person: Person; sup
 
   return (
     <section className="card" style={{ background: "var(--ink)" }}>
-      {made && left > 0 ? (
+      {code ? (
         <>
-          <div className="big-code" role="status">{made.code}</div>
+          <div className="big-code" role="status">{code}</div>
           <p className="note" style={{ textAlign: "center" }}>
-            For {person.name} only. Works once, for {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")} more.
+            {person.name}&apos;s own code. It always works, so send it only to them. You can&apos;t see it again after closing this.
           </p>
-          <div className="row even" style={{ marginTop: 14 }}>
-            <button type="button" onClick={share}>{copied ? "Copied" : "Send it"}</button>
-            <button type="button" className="soft" onClick={make} disabled={busy}>New code</button>
+          <button type="button" className="wide" style={{ marginTop: 14 }} onClick={share}>{copied ? "Copied" : "Send it"}</button>
+        </>
+      ) : sure ? (
+        <>
+          <p>The old code will stop working, and {person.name} will be logged out everywhere.</p>
+          <div className="row even" style={{ marginTop: 12 }}>
+            <button type="button" onClick={make} disabled={busy}>{busy ? "Making…" : "Make new code"}</button>
+            <button type="button" className="soft" onClick={() => setSure(false)} disabled={busy}>Keep the old one</button>
           </div>
         </>
       ) : (
         <>
-          <p>{made ? "That code is too old now." : "Can't get an SMS? Make a login code and tell it to them."}</p>
-          <button type="button" className="line wide" style={{ marginTop: 12 }} onClick={make} disabled={busy}>
+          <p>{person.has_code ? "Has a login code. Lost it, or someone else knows it?" : busy ? "Making their login code…" : "No login code yet. They need one to log in."}</p>
+          <button type="button" className="line wide" style={{ marginTop: 12 }} onClick={() => (person.has_code ? setSure(true) : make())} disabled={busy}>
             <Icon name="key" size={20} />
-            {busy ? "Making…" : "Make a login code"}
+            {busy ? "Making…" : person.has_code ? "Replace the code" : "Make a login code"}
           </button>
         </>
       )}

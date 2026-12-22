@@ -77,7 +77,7 @@ export default function LoginPage() {
       setStep("code");
       setMessage(
         error
-          ? { text: "We can't text this number right now. Ask the mess office for a login code and type it here." }
+          ? { text: "We can't text this number. Type the login code you got from the mess office, or ask them for one." }
           : { text: "We've texted you a fresh code. It works for a few minutes only." },
       );
     } catch (e) {
@@ -127,7 +127,7 @@ export default function LoginPage() {
     const body = (await res.json().catch(() => ({}))) as { ticket?: string; message?: string };
     if (!res.ok || !body.ticket) return body.message ?? "That code didn't work.";
     const { error } = await browserSupabase().auth.verifyOtp({ token_hash: body.ticket, type: "magiclink" });
-    return error ? "The code was right, but logging in failed. Please ask the mess office for a new code." : null;
+    return error ? "The code is right, but logging in failed. Please try again in a moment." : null;
   }
   async function smsCode(): Promise<string | null> {
     const { error } = await browserSupabase().auth.verifyOtp({ phone: `+91${digits}`, token: code, type: "sms" });
@@ -207,16 +207,17 @@ export default function LoginPage() {
               <h1>{side === "admin" ? "Admin login" : "Student login"}</h1>
             </div>
             {step === "phone" && (
-              <form onSubmit={(e) => { e.preventDefault(); sendCode(); }}>
+              <form onSubmit={(e) => { e.preventDefault(); haveCode(); }}>
                 <label htmlFor="phone">Mobile number</label>
                 <input ref={field} id="phone" type="tel" inputMode="numeric" autoComplete="tel-national" placeholder="98765 43210" value={phone} onChange={(e) => setPhone(e.target.value)} />
                 <button type="submit" className="wide" disabled={busy} style={{ marginTop: 16 }}>
+                  <Icon name="key" size={20} />
+                  I have a login code
+                </button>
+                <button type="button" className="soft wide" disabled={busy} style={{ marginTop: 10 }} onClick={sendCode}>
                   {busy ? "Sending…" : "Text me a code"}
                 </button>
-                <button type="button" className="soft wide" disabled={busy} style={{ marginTop: 10 }} onClick={haveCode}>
-                  <Icon name="key" size={20} />
-                  I have a code from the mess office
-                </button>
+                <p className="note" style={{ marginTop: 14 }}>The mess office gives everyone a login code of their own.</p>
               </form>
             )}
             {step === "code" && (

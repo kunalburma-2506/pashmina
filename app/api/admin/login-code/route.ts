@@ -1,4 +1,5 @@
-// An admin makes a login code for one person, to read out or send to them.
+// An admin makes the permanent login code of one person, to read out or send to them.
+// It is shown this once. A new code replaces the old one and logs that person out.
 // The database decides who may do this for whom (login_code_target in 0005).
 import { hashLoginCode, newLoginCode, showCode } from "@/lib/server/loginCode.mjs";
 import { bearerToken, fail, isAuthServiceDown, serviceSupabase, userClientFromRequest } from "@/lib/supabase/server";
@@ -40,7 +41,7 @@ export async function POST(req: Request) {
     });
     if (saveError) return fail(503, "Couldn't make a code right now. Please try again.");
     if (!saved.ok) return fail(403, WHY[saved.reason] ?? WHY.not_allowed);
-    return Response.json({ ok: true, code: showCode(code), expiresAt: saved.expires_at }, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({ ok: true, code: showCode(code) }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return fail(500, "The server isn't set up correctly.");
   }

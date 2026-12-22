@@ -97,7 +97,7 @@ describe("small parts", () => {
 });
 
 describe("a code from the mess office", () => {
-  it("logs a real new number in, once, and is never stored readable", async () => {
+  it("logs a real new number in, again and again, and is never stored readable", async () => {
     const made = await makeCode(post({ kind: "student", personId: await student("919800000003") }, HEAD));
     expect(made.status).toBe(200);
     const { code } = await made.json();
@@ -110,7 +110,10 @@ describe("a code from the mess office", () => {
     const ok = await useCode(post({ phone: "98000 00003", code: code.toLowerCase().replace("-", " ") }));
     expect(await ok.json()).toEqual({ ok: true, ticket: "the-ticket" });
     expect(ticketFor).toMatch(/^[0-9a-f-]{36}@phone\.pashmina\.invalid$/);
-    expect((await useCode(post({ phone: "9800000003", code }))).status).toBe(403);
+    expect((await useCode(post({ phone: "9800000003", code }))).status).toBe(200);
+    const next = await (await makeCode(post({ kind: "student", personId: await student("919800000003") }, HEAD))).json();
+    expect((await useCode(post({ phone: "9800000003", code }))).status).toBe(403); // replaced
+    expect((await useCode(post({ phone: "9800000003", code: next.code }))).status).toBe(200);
   });
 
   it("takes over an account a stranger signed up with this number: their password stops working", async () => {
@@ -130,7 +133,7 @@ describe("a code from the mess office", () => {
     expect((await useCode(post({ phone: "9800000003", code: "12" }))).status).toBe(400);
   });
 
-  it("needs an admin's login, and says so when the ticket can't be made", async () => {
+  it("needs an admin's login, and a hiccup doesn't use the code up", async () => {
     const asha = await student("919800000003");
     expect((await makeCode(post({ kind: "student", personId: asha }))).status).toBe(401);
     expect((await makeCode(post({ kind: "student", personId: asha }, "20000000-0000-4000-8000-000000000009"))).status).toBe(403);
@@ -140,7 +143,8 @@ describe("a code from the mess office", () => {
     const r = await useCode(post({ phone: "9800000003", code }));
     linksWork = true;
     expect(r.status).toBe(503);
-    expect((await r.json()).message).toContain("ask the mess office for a new code");
+    expect((await r.json()).message).toContain("try again in a moment");
+    expect((await useCode(post({ phone: "9800000003", code }))).status).toBe(200);
   });
 });
 
@@ -177,3 +181,18 @@ describe("npm run head-admin", () => {
     expect((await command("123")).ok).toBe(false);
   }, 60_000);
 });
+
+it("npm run test-money sets, shows and switches off the starting money", async () => {
+  const money = async (...args: string[]) => {
+    try {
+      return (await promisify(execFile)(process.execPath, [join(root, "scripts/test-money.mjs"), ...args], { cwd: root, env: process.env, timeout: 60_000 })).stdout;
+    } catch (e) {
+      return "failed " + (e as { stderr?: string }).stderr;
+    }
+  };
+  expect(await money("1000")).toContain("start with 1000 rupees");
+  expect(await money()).toContain("start with 1000 rupees");
+  expect(await money("off")).toContain("start with nothing");
+  for (const bad of ["-5", "lots", "99999"]) expect(await money(bad)).toContain("failed Use a number");
+  expect(await money()).toContain("start with nothing");
+}, 60_000);

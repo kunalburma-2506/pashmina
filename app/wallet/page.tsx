@@ -9,7 +9,7 @@ import { rupees, threadSteps, type TxStatus } from "@/lib/rules/wallet";
 interface Tx {
   id: string;
   amount_paise: number;
-  kind: "topup" | "meal" | "refund";
+  kind: "topup" | "meal" | "refund" | "starting";
   status: TxStatus;
   created_at: string;
   /** the meal a charge is for (missing in copies saved by older versions) */
@@ -258,7 +258,7 @@ export default function WalletPage() {
             {view.txs.map((t) => (
               <li key={t.id} className={t.status}>
                 <b>
-                  {t.kind === "topup" ? "Top-up" : t.kind === "refund" ? "Refund" : t.meals ? mealName(t.meals) : "Meal"} {t.kind === "meal" ? "−" : "+"}
+                  {t.kind === "topup" ? "Top-up" : t.kind === "refund" ? "Refund" : t.kind === "starting" ? "Starting test money" : t.meals ? mealName(t.meals) : "Meal"} {t.kind === "meal" ? "−" : "+"}
                   {rupees(t.amount_paise)}
                 </b>
                 <div className="note">{new Date(t.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}</div>

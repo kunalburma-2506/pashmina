@@ -36,6 +36,7 @@ it is**. The full plan is in [plan.md](plan.md).
 | `supabase/migrations/0003_round2_fixes.sql` | Brings the meal-cutoff fix to databases set up before it |
 | `supabase/migrations/0004_meal_jobs.sql` | The background job: next week's meals, cutoff charge, nightly clean-up |
 | `supabase/migrations/0005_people_menu.sql` | Admins, profiles, history, login codes, menu editing, serving times |
+| `supabase/migrations/0006_permanent_codes.sql` | Permanent login codes, test money for new students |
 | `supabase/seed.sql` | A fake hostel with 2,000 fake students and a week of meals |
 | `scripts/db-setup.mjs` | `npm run db:setup`: runs all of the above on your Supabase project |
 | `scripts/db-schedule.mjs` | `npm run db:schedule`: turns the background job on or off, or shows how it's going |
@@ -87,7 +88,7 @@ npm test
    - Admin: **90000 00000**, code **654321**
 
 **Changing the database later:** never edit a file in `supabase/migrations` that has
-already run. Add a new one with the next number (`0006_...sql`) and run
+already run. Add a new one with the next number (`0007_...sql`) and run
 `npm run db:setup` again. It stops with a message if an applied file was edited.
 
 ## Real people and login codes
@@ -98,12 +99,16 @@ already run. Add a new one with the next number (`0006_...sql`) and run
 npm run head-admin 98XXXXXXXX
 ```
 
-In the app choose **Admin**, type your number, then **I have a code from the mess office**.
-Run the same command again whenever you need a new code. The demo admin is paused.
+In the app choose **Admin**, type your number, then the code. The code is permanent: keep it
+like a password. Run the command again only to replace it. The demo admin is paused.
 
-**2. Add students and other admins** in the app under **People**. Tap a person, then
-**Make a login code** (like K7QM-4XPD), and read it out or send it. Each code works once,
-for 10 minutes. Only the head admin can add admins or make codes for them.
+**2. Add students and other admins** in the app under **People**. Each person gets a login
+code of their own (like K7QM-4XPD), shown once: send it to them. It keeps working until you
+tap **Replace the code**, which also logs them out everywhere. Codes are stored scrambled,
+so nobody can look one up later. Only the head admin can add admins or make their codes.
+
+**Trying it with friends?** `npm run test-money 1000` gives every new student 1,000 rupees of
+test money. Turn it off before real use: `npm run test-money off`.
 
 **3. Before real people use it**, remove the test numbers in Supabase (Authentication >
 Sign In / Providers > Phone). Their codes are printed in this public file.

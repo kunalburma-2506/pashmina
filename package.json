@@ -13,6 +13,7 @@
     "db:setup": "node --env-file=.env.local scripts/db-setup.mjs",
     "db:schedule": "node --env-file=.env.local scripts/db-schedule.mjs",
     "head-admin": "node --env-file=.env.local scripts/head-admin.mjs",
+    "test-money": "node --env-file=.env.local scripts/test-money.mjs",
     "vercel:env": "node --env-file=.env.local scripts/vercel-env.mjs"
   },
   "dependencies": {
