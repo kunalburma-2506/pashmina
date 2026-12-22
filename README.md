@@ -126,6 +126,19 @@ top-ups aren't switched on yet; everything else works.
 - After a student opens the app once online, **Meal Pass** works with no signal: it
   shows the passes saved on the phone, even if the login has expired.
 
+## Put it online (Vercel, free plan)
+
+Gives the app its own https address, so the camera and offline mode work on every phone.
+Uploads straight from this computer; it does not need GitHub.
+
+1. `npx vercel login`, then `npx vercel link` (make a new project called pashmina).
+2. `npm run vercel:env` sends the settings the online app needs. The database password
+   stays on your computer.
+3. `npx vercel --prod` puts it online. Run this again after every change.
+
+The address is public. Do "Real people and login codes" above first, or anyone can log in
+with the demo admin number.
+
 ## Counter screen (scanning Meal Passes)
 
 Open **/counter** on the phone or tablet at the mess counter (the admin home has a button

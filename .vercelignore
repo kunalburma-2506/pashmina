@@ -1,0 +1,19 @@
+# Never uploaded to Vercel. (With this file, Vercel stops reading .gitignore, so
+# everything private is listed here again.)
+.env
+.env.*
+.git
+.claude
+.vercel
+.next
+.playwright-mcp
+node_modules
+coverage
+*.log
+*.pem
+*.tsbuildinfo
+# Only needed on this computer
+load
+scripts
+supabase
+tests
