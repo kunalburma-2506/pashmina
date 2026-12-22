@@ -13,6 +13,14 @@ function nextPage(fallback: string): string {
   return next && NEXT_PAGES.includes(next) ? next : fallback; // never another website
 }
 
+/** Why no code was sent, in plain words (never the SMS company's own error text). */
+function sendProblem(code: string | undefined): string {
+  if (code === "over_sms_send_rate_limit" || code === "over_request_rate_limit") {
+    return "Too many tries. Please wait a minute, then ask for a new code.";
+  }
+  return "We couldn't text a code to this number. Check the number, or ask the mess office for help.";
+}
+
 // Phone OTP login. Supabase sends a NEW code every time "Send code" is pressed,
 // and each code expires after a few minutes (Supabase > Auth > Providers > Phone).
 export default function LoginPage() {
@@ -39,7 +47,7 @@ export default function LoginPage() {
         setMessage(
           isAuthRetryableFetchError(error)
             ? "No connection. Please check the internet and try again."
-            : `Couldn't send the code: ${error.message}`,
+            : sendProblem(error.code),
         );
         return;
       }
