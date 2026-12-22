@@ -13,7 +13,7 @@ coverage
 *.pem
 *.tsbuildinfo
 # Only needed on this computer
-load
-scripts
-supabase
-tests
+/load
+/scripts
+/supabase
+/tests
