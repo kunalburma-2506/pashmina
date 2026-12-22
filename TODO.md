@@ -38,10 +38,12 @@
 - [x] New screens on a real phone: they open, and a camera scan reached the database in 3 seconds.
 - [x] Online on Vercel with its own https address (`npx vercel --prod` after every change).
       Checked there: login, login codes, offline pass, and an offline scan sent later.
-- [ ] Before real people use it: `npm run head-admin <your number>`, then remove the test
+- [ ] Before real people use it: remove the test
       numbers in Supabase (their codes are public in the README).
 - [ ] Real SMS codes: needs a paid Twilio account (see README, "Real people and login codes").
-- [ ] Razorpay **test** keys in `.env.local` to try top-ups.
+- [x] Top-ups work with Razorpay **test** keys (a pretend payment was added to the wallet).
+- [ ] Razorpay webhook (README, Payments): credits a payment even if the student closes the app
+      halfway. Without it, that happens the next time they open the Wallet.
 - [x] A scheduler for the background job (cutoff charges, next week's meals): built and tested.
-- [ ] **Turn it on** for the real database (already set up): `npm run db:schedule`.
-      It starts charging wallets, so it is your decision.
+- [x] Meal charging is **on** since 23 Dec 2026, every 5 minutes. The first run was checked by hand.
+      Off again: `npm run db:schedule off`.
