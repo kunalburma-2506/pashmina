@@ -39,7 +39,12 @@
 - [x] Online on Vercel with its own https address (`npx vercel --prod` after every change).
       Checked there: login, login codes, offline pass, and an offline scan sent later.
 - [x] The test numbers are removed from the real Supabase project (23 Dec 2026), so the codes in
-      the README no longer work there. To try the student side: People > a student > Make a login code.
+      the README no longer work there. To try the student side: People > Add yourself or a friend.
+- [x] Permanent login codes: everyone has their own, made when they are added. Lost or leaked:
+      People > the person > Replace the code. "Needs a new code" means an admin who left knows it.
+- [ ] Trying it with friends: new students start with 1000 rupees of **test money** (on since 23 Dec 2026).
+      Switch it off before real use: `npm run test-money off`.
+- [ ] Try it on a real iPhone (Safari > Share > Add to Home Screen). Never done yet.
 - [ ] Real SMS codes: needs a paid Twilio account (see README, "Real people and login codes").
 - [x] Top-ups work with Razorpay **test** keys (a pretend payment was added to the wallet).
 - [ ] Razorpay webhook (README, Payments): credits a payment even if the student closes the app
