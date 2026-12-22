@@ -30,12 +30,12 @@
   - Headcount always has the button to the counter
 - [ ] Try the app on a real phone over **https**:
   - [x] Manager login (test number) and the camera scan. Each pass worked once only.
-  - [ ] Counter in airplane mode: **not confirmed yet**. The last try on 22 Dec 2026
-        showed something unexpected; what it was isn't known. The same steps passed in a
-        phone-sized browser on the PC (pass text pasted, no camera).
-        To pass: green tick while offline, 1 waiting, then 0 after reconnecting,
-        and the scan is in the database.
-  - [ ] Run `npm run build` first, so the phone gets the new "couldn't text a code" message.
-        Then check that message on screen.
+  - [x] A camera scan on the phone reaches the database (4 seconds, online).
+  - [x] The plain "couldn't text a code" message shows (checked in a phone-sized browser).
+  - [ ] Counter in **airplane mode on a real phone**: not done yet. No app bug found so far.
+        On the PC it passes: phone-sized browser, simulated camera, offline for 33 seconds,
+        green tick, second scan refused, then sent and recorded.
+        Needs a phone that is NOT giving this PC its internet: airplane mode would cut off
+        the PC too. Close old Pashmina tabs first; each test link has a new address.
 - [ ] Razorpay **test** keys in `.env.local` to try top-ups.
 - [ ] A scheduler for `/api/cron/close-meals` (cutoff charges, next week's meals).
