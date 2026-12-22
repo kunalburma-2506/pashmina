@@ -51,26 +51,38 @@ async function main() {
   const code = newLoginCode();
   await client.query("begin");
   try {
+    await client.query("select pg_advisory_xact_lock(hashtext('pashmina:codes'))"); // see save_login_code in 0006
+    const had = (await rows("select 1 from public.login_codes where phone = $1 and expires_at is null", [phone])).length > 0;
+    let changed = false;
     if (hostel.mess_manager_id !== user.id) {
+      changed = true;
       // The old head admin must not quietly stay in as an ordinary admin.
       const old = await rows("update public.admins set active = false where auth_user_id = $1 returning name", [hostel.mess_manager_id]);
       await client.query("update public.hostels set mess_manager_id = $1 where id = $2", [user.id, hostel.id]);
-      // Someone may be logged in with this number already (an admin can make codes for
-      // students). They must not become the head admin with it.
-      await client.query("select public.end_logins(array[$1])", [phone]);
+      // The old head made the other admins' codes, so they know them all. Those stop working.
+      const known = await rows(
+        `delete from public.login_codes c using public.admins a
+         where a.phone = c.phone and c.created_by = $1 and c.phone <> $2 returning c.phone, a.name`,
+        [hostel.mess_manager_id, phone],
+      );
+      if (known.length) {
+        await client.query("select public.end_logins($1::text[])", [known.map((k) => k.phone)]);
+        console.log(`  ! These admins need a new login code (People > Admins): ${known.map((k) => k.name).join(", ")}`);
+      }
       // Already an admin of this hostel? Then they keep their details and are switched on.
       await client.query("update public.admins set active = true where phone = $1 and hostel_id = $2", [phone, hostel.id]);
       console.log(`  ✓ +91 ${phone.slice(2)} is now the head admin of ${hostel.name}`);
       if (old.length) console.log(`  ✓ the old head admin (${old[0].name}) is paused; switch them on again under People if you want`);
     }
-    // Replacing a permanent code: whoever used the old one must be out too.
-    await client.query("select public.end_logins(array[$1]) where exists (select 1 from public.login_codes where phone = $1 and expires_at is null)", [phone]);
     await client.query(
       `insert into public.login_codes (phone, code_hash, created_by, expires_at) values ($1, $2, $3, null)
        on conflict (phone) do update set code_hash = excluded.code_hash, created_by = excluded.created_by,
          created_at = now(), expires_at = null, wrong_tries = 0, used_at = null`,
       [phone, hashLoginCode(phone, code, serviceKey), user.id],
     );
+    // Whoever used an older code of this number, or was logged in with it before it became the
+    // head admin (an admin can make codes for students), must be out. After the code changed.
+    if (changed || had) await client.query("select public.end_logins(array[$1])", [phone]);
     await client.query("commit");
   } catch (e) {
     await client.query("rollback");

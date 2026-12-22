@@ -19,6 +19,7 @@ const HEAD = "20000000-0000-4000-8000-000000000001";
 let db: PGlite, sql: PGLiteSocketServer, api: Server;
 let ticketFor: string | null = null;
 let linksWork = true;
+let whileLinking: (() => Promise<unknown>) | null = null;
 const savedEnv = { ...process.env };
 
 const post = (body: unknown, user?: string) =>
@@ -44,6 +45,10 @@ beforeAll(async () => {
       const send = (status: number, body: unknown) => res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
       const path = (req.url ?? "").split("?")[0];
       const body = raw ? JSON.parse(raw) : {};
+      if (path === "/rest/v1/login_codes") {
+        const phone = new URL(req.url ?? "", "http://x").searchParams.get("phone")?.slice(3);
+        return send(200, (await db.query("select phone from login_codes where phone = $1 and expires_at is null", [phone])).rows);
+      }
       if (path === "/auth/v1/user") return send(200, { id: req.headers.authorization?.slice(7), aud: "authenticated" });
       if (path.startsWith("/rest/v1/rpc/")) {
         const names = Object.keys(body);
@@ -59,6 +64,7 @@ beforeAll(async () => {
         return send(200, { id: path.split("/").pop() });
       }
       if (path === "/auth/v1/admin/generate_link" && linksWork) {
+        await whileLinking?.();
         ticketFor = body.email;
         return send(200, { id: "x", email: body.email, action_link: "x", email_otp: "x", hashed_token: "the-ticket", redirect_to: "", verification_type: "magiclink" });
       }
@@ -111,9 +117,28 @@ describe("a code from the mess office", () => {
     expect(await ok.json()).toEqual({ ok: true, ticket: "the-ticket" });
     expect(ticketFor).toMatch(/^[0-9a-f-]{36}@phone\.pashmina\.invalid$/);
     expect((await useCode(post({ phone: "9800000003", code }))).status).toBe(200);
-    const next = await (await makeCode(post({ kind: "student", personId: await student("919800000003") }, HEAD))).json();
+    const next = await (await makeCode(post({ kind: "student", personId: await student("919800000003"), replace: true }, HEAD))).json();
     expect((await useCode(post({ phone: "9800000003", code }))).status).toBe(403); // replaced
     expect((await useCode(post({ phone: "9800000003", code: next.code }))).status).toBe(200);
+  });
+
+  it("never replaces a working code by surprise", async () => {
+    const asha = await student("919800000003");
+    const { code } = await (await makeCode(post({ kind: "student", personId: asha, replace: true }, HEAD))).json();
+    const again = await makeCode(post({ kind: "student", personId: asha }, HEAD));
+    expect(again.status).toBe(409);
+    expect((await again.json()).reason).toBe("has_code");
+    expect((await useCode(post({ phone: "9800000003", code }))).status).toBe(200); // still the same code
+  });
+
+  it("a login under way with the old code fails when the code is replaced meanwhile", async () => {
+    const asha = await student("919800000003");
+    const { code } = await (await makeCode(post({ kind: "student", personId: asha, replace: true }, HEAD))).json();
+    whileLinking = () => makeCode(post({ kind: "student", personId: asha, replace: true }, HEAD));
+    const r = await useCode(post({ phone: "9800000003", code }));
+    whileLinking = null;
+    expect(r.status).toBe(403);
+    expect(await r.json()).not.toHaveProperty("ticket");
   });
 
   it("takes over an account a stranger signed up with this number: their password stops working", async () => {
@@ -138,7 +163,7 @@ describe("a code from the mess office", () => {
     expect((await makeCode(post({ kind: "student", personId: asha }))).status).toBe(401);
     expect((await makeCode(post({ kind: "student", personId: asha }, "20000000-0000-4000-8000-000000000009"))).status).toBe(403);
     expect((await makeCode(post({ kind: "student", personId: "' or 1=1" }, HEAD))).status).toBe(400);
-    const { code } = await (await makeCode(post({ kind: "student", personId: asha }, HEAD))).json();
+    const { code } = await (await makeCode(post({ kind: "student", personId: asha, replace: true }, HEAD))).json();
     linksWork = false;
     const r = await useCode(post({ phone: "9800000003", code }));
     linksWork = true;
@@ -160,7 +185,13 @@ describe("npm run head-admin", () => {
   };
 
   it("hands the mess to a new number, pauses the old head, and prints a working code", async () => {
+    await db.exec(`insert into admins (name, phone, hostel_id) values ('Counter Person', '919800000060', '${HOSTEL}')`);
+    const counter = (await db.query<{ id: string }>("select id from admins where phone = '919800000060'")).rows[0].id;
+    const theirs = await (await makeCode(post({ kind: "admin", personId: counter }, HEAD))).json();
+    expect((await useCode(post({ phone: "9800000060", code: theirs.code }))).status).toBe(200);
     const r = await command("98000", "00070");
+    expect(r.out).toContain("need a new login code (People > Admins): Counter Person");
+    expect((await useCode(post({ phone: "9800000060", code: theirs.code }))).status).toBe(403); // the old head knew it
     expect(r.ok, r.out).toBe(true);
     const code = /Login code: (\S{9})/.exec(r.out)![1];
     const now = (await db.query<{ phone: string }>("select u.phone from hostels h join auth.users u on u.id = h.mess_manager_id")).rows[0];

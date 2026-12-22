@@ -20,7 +20,7 @@ export async function POST(req: Request) {
     if (whoError && isAuthServiceDown(whoError)) return fail(503, "Can't reach the server right now. Please try again in a moment.");
     if (whoError || !who.user) return fail(401, "Please log in again.");
 
-    const body = (await req.json().catch(() => null)) as { kind?: unknown; personId?: unknown } | null;
+    const body = (await req.json().catch(() => null)) as { kind?: unknown; personId?: unknown; replace?: unknown } | null;
     const kind = body?.kind;
     const personId = body?.personId;
     if ((kind !== "student" && kind !== "admin") || typeof personId !== "string" || !/^[0-9a-f-]{36}$/i.test(personId)) {
@@ -32,6 +32,14 @@ export async function POST(req: Request) {
     const { data: target, error } = await service.rpc("login_code_target", person);
     if (error) return fail(503, "Couldn't make a code right now. Please try again.");
     if (!target.ok) return fail(403, WHY[target.reason] ?? WHY.not_allowed);
+
+    // Never replace a working code by surprise: that logs the person out. The page may not
+    // know there is one (an old list, or a student who is also an admin).
+    if (body?.replace !== true) {
+      const { data: has, error: hasError } = await service.from("login_codes").select("phone").eq("phone", target.phone).is("expires_at", null).limit(1);
+      if (hasError) return fail(503, "Couldn't make a code right now. Please try again.");
+      if (has.length) return Response.json({ ok: false, reason: "has_code", message: "This number already has a login code." }, { status: 409 });
+    }
 
     const code = newLoginCode();
     const { data: saved, error: saveError } = await service.rpc("save_login_code", {

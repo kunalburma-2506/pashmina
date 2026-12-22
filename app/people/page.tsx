@@ -20,6 +20,8 @@ interface Person {
   joined: boolean;
   /** has a permanent login code */
   has_code?: boolean;
+  /** the code was made by someone who isn't an admin any more, and may still know it */
+  old_admin_code?: boolean;
   me?: boolean;
   /** added just now: make their login code straight away */
   fresh?: boolean;
@@ -113,7 +115,7 @@ export default function PeoplePage() {
                     {kind === "student" ? p.room && `, room ${p.room}` : p.job_title && `, ${p.job_title}`}
                   </span>
                 </span>
-                {!p.active ? <span className="chip bad">Paused</span> : p.me ? <span className="chip">You</span> : !p.has_code && <span className="chip quiet">No code</span>}
+                {!p.active ? <span className="chip bad">Paused</span> : p.me ? <span className="chip">You</span> : p.old_admin_code ? <span className="chip wait">Needs a new code</span> : !p.has_code && <span className="chip quiet">No code</span>}
               </button>
             </li>
           ))}
@@ -124,14 +126,16 @@ export default function PeoplePage() {
         <Sheet open={!!open} title={open === "new" ? `Add ${kind === "student" ? "a student" : "an admin"}` : open ? open.name : ""} onClose={() => setOpen(null)}>
           {open && (
             <PersonForm
-              key={open === "new" ? "new" : open.id}
+              key={open === "new" ? "new" : `${open.id}:${open.phone}`}
               kind={kind}
               person={open === "new" ? null : open}
               supabase={supabase}
               onCode={load}
               onSaved={(p, isNew) => {
-                say(isNew ? `${p.name} is added.` : "Saved.");
-                setOpen(isNew ? { ...p, fresh: true } : null); // shows their new login code
+                // A new number means a new code: the old one stopped working with the old number.
+                const moved = open !== "new" && p.phone !== open.phone;
+                say(isNew ? `${p.name} is added.` : moved ? "Saved. The new number needs a new code." : "Saved.");
+                setOpen((isNew || moved) && p.active ? { ...p, has_code: false, old_admin_code: false, fresh: true } : null); // makes and shows it
                 load();
               }}
             />
@@ -165,7 +169,7 @@ function PersonForm({ kind, person, supabase, onSaved, onCode }: { kind: Kind; p
     setBusy(false);
     if (error) return setProblem(await saveProblem(supabase));
     if (!data.ok) return setProblem(WHY[data.reason] ?? "That didn't work.");
-    onSaved({ joined: false, active: true, ...person, ...d, id: data.id, phone: `91${d.phone.replace(/\D/g, "").slice(-10)}` }, !person);
+    onSaved({ joined: false, active: true, ...person, ...d, ...change, id: data.id, phone: `91${d.phone.replace(/\D/g, "").slice(-10)}` }, !person);
   }
 
   return (
@@ -202,7 +206,9 @@ function PersonForm({ kind, person, supabase, onSaved, onCode }: { kind: Kind; p
 /** The person's permanent login code. It shows only when it is made, and is never stored readable. */
 function LoginCode({ kind, person, supabase, onMade }: { kind: Kind; person: Person; supabase: SupabaseClient; onMade: () => void }) {
   const [code, setCode] = useState<string | null>(null);
+  const [hasCode, setHasCode] = useState(!!person.has_code);
   const [sure, setSure] = useState(false);
+  const [unsure, setUnsure] = useState(false); // a replacement got no clear answer
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -211,23 +217,31 @@ function LoginCode({ kind, person, supabase, onMade }: { kind: Kind; person: Per
   useEffect(() => {
     if (!person.fresh || started.current) return;
     started.current = true; // once, also when React runs effects twice
-    make();
+    make(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only for someone added just now
   }, []);
 
-  async function make() {
+  /** replace: the admin has just agreed that the old code stops working */
+  async function make(replace: boolean) {
     setBusy(true);
     setProblem(null);
     setCopied(false);
     try {
-      const res = await apiFetch(supabase, "/api/admin/login-code", { method: "POST", body: JSON.stringify({ kind, personId: person.id }) });
-      const body = (await res.json().catch(() => ({}))) as { code?: string; message?: string };
-      if (!res.ok || !body.code) return setProblem(body.message ?? "Couldn't make a code.");
+      const res = await apiFetch(supabase, "/api/admin/login-code", { method: "POST", body: JSON.stringify({ kind, personId: person.id, replace }) });
+      const body = (await res.json().catch(() => ({}))) as { code?: string; reason?: string; message?: string };
+      if (body.reason === "has_code") return setHasCode(true); // shows "Replace the code"
+      if (!res.ok || !body.code) {
+        setUnsure(replace && res.status >= 500);
+        return setProblem(body.message ?? "Couldn't make a code.");
+      }
       setCode(body.code);
       setSure(false);
+      setUnsure(false);
       onMade();
     } catch (e) {
-      setProblem(e instanceof NeedsLogin ? "Please log in again." : "No connection. Try again.");
+      const ended = e instanceof NeedsLogin;
+      setUnsure(replace && !ended);
+      setProblem(ended ? "Please log in again." : replace ? null : "No connection. Try again.");
     } finally {
       setBusy(false);
     }
@@ -258,18 +272,18 @@ function LoginCode({ kind, person, supabase, onMade }: { kind: Kind; person: Per
         </>
       ) : sure ? (
         <>
-          <p>The old code will stop working, and {person.name} will be logged out everywhere.</p>
+          <p>{unsure ? "No clear answer. The old code may already have stopped working, so make a new one." : `The old code will stop working, and ${person.name} will be logged out everywhere.`}</p>
           <div className="row even" style={{ marginTop: 12 }}>
-            <button type="button" onClick={make} disabled={busy}>{busy ? "Making…" : "Make new code"}</button>
-            <button type="button" className="soft" onClick={() => setSure(false)} disabled={busy}>Keep the old one</button>
+            <button type="button" onClick={() => make(true)} disabled={busy}>{busy ? "Making…" : "Make new code"}</button>
+            {!unsure && <button type="button" className="soft" onClick={() => setSure(false)} disabled={busy}>Keep the old one</button>}
           </div>
         </>
       ) : (
         <>
-          <p>{person.has_code ? "Has a login code. Lost it, or someone else knows it?" : busy ? "Making their login code…" : "No login code yet. They need one to log in."}</p>
-          <button type="button" className="line wide" style={{ marginTop: 12 }} onClick={() => (person.has_code ? setSure(true) : make())} disabled={busy}>
+          <p>{person.old_admin_code ? "Their code was made by someone who isn't an admin any more, and who may still know it. Make a new one." : hasCode ? "Has a login code. Lost it, or someone else knows it?" : busy ? "Making their login code…" : "No login code yet. They need one to log in."}</p>
+          <button type="button" className="line wide" style={{ marginTop: 12 }} onClick={() => (hasCode ? setSure(true) : make(false))} disabled={busy}>
             <Icon name="key" size={20} />
-            {busy ? "Making…" : person.has_code ? "Replace the code" : "Make a login code"}
+            {busy ? "Making…" : hasCode ? "Replace the code" : "Make a login code"}
           </button>
         </>
       )}

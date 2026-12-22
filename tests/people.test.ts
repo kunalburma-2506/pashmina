@@ -354,6 +354,21 @@ describe("login codes from the mess office", () => {
     expect(await use(PHONE.asha)).toMatchObject({ ok: true });
   });
 
+  it("codes made by an admin who has left are listed first, and replacing one clears that", async () => {
+    const [staff, asha] = [await idOf("admins", PHONE.staff), await idOf("students", PHONE.asha)];
+    await make(STAFF, "student", asha, PHONE.asha);
+    const first = async () => {
+      await as(HEAD);
+      return (await call<{ id: string; old_admin_code: boolean }[]>("list_people", "student", ""))[0];
+    };
+    expect((await first()).old_admin_code).toBe(false);
+    await call("save_person", "admin", staff, { active: false });
+    expect(await first()).toMatchObject({ id: asha, old_admin_code: true });
+    await make(HEAD, "student", asha, PHONE.asha);
+    expect((await first()).old_admin_code).toBe(false);
+    await call("save_person", "admin", staff, { active: true });
+  });
+
   it("staff can't take the head admin's code away by listing their number as a student", async () => {
     await as(null, "admin");
     await db.query("insert into login_codes (phone, code_hash, created_by, expires_at) values ($1, 'head', $2, null) on conflict (phone) do update set code_hash = 'head', expires_at = null", [PHONE.head, HEAD]);

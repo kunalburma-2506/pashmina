@@ -11,19 +11,26 @@ alter table public.login_codes alter column expires_at drop not null;
 create or replace function public.save_login_code(p_admin uuid, p_kind text, p_person uuid, p_phone text, p_hash text) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
-  v_target jsonb := public.login_code_target(p_admin, p_kind, p_person);
+  v_target jsonb;
+  v_had boolean;
 begin
+  -- One at a time with other changes to people and codes, and only then check who this
+  -- number belongs to: it may be becoming an admin at this very moment.
+  perform pg_advisory_xact_lock(hashtext('pashmina:codes'));
+  v_target := public.login_code_target(p_admin, p_kind, p_person);
   if not (v_target ->> 'ok')::boolean or v_target ->> 'phone' <> p_phone then
     return jsonb_build_object('ok', false, 'reason', coalesce(v_target ->> 'reason', 'not_allowed'));
   end if;
-  -- Replacing a code usually means the old one got out: whoever used it must be out too.
-  if exists (select 1 from public.login_codes where phone = p_phone and expires_at is null) then
-    perform public.end_logins(array[p_phone]);
-  end if;
+  v_had := exists (select 1 from public.login_codes where phone = p_phone and expires_at is null);
   insert into public.login_codes as c (phone, code_hash, created_by, expires_at)
     values (p_phone, p_hash, p_admin, null)
     on conflict (phone) do update set code_hash = excluded.code_hash, created_by = excluded.created_by,
       created_at = now(), expires_at = null, wrong_tries = 0, used_at = null; -- a new code replaces the old one
+  -- Replacing a code usually means the old one got out: whoever used it must be out too.
+  -- After the change, so nobody can slip in with the old code in between.
+  if v_had then
+    perform public.end_logins(array[p_phone]);
+  end if;
   return jsonb_build_object('ok', true);
 end;
 $$;
@@ -70,13 +77,19 @@ begin
       from public.admins a where a.hostel_id = v_hostel order by a.name, a.id limit 50
     ) x;
   else
-    select coalesce(jsonb_agg(to_jsonb(x) order by x.name, x.id), '[]') into v_out from (
+    select coalesce(jsonb_agg(to_jsonb(x) order by x.old_admin_code desc, x.name, x.id), '[]') into v_out from (
       select s.id, s.name, s.phone, s.room, s.active, s.auth_user_id is not null as joined,
-        exists (select 1 from public.login_codes c where c.phone = s.phone and c.expires_at is null) as has_code
+        exists (select 1 from public.login_codes c where c.phone = s.phone and c.expires_at is null) as has_code,
+        -- Their code was made by someone who isn't an admin here any more, but who may still
+        -- have it. These come first, so the head admin finds them all.
+        exists (
+          select 1 from public.login_codes c
+          where c.phone = s.phone and c.expires_at is null and not public.manages_hostel(c.created_by, v_hostel)
+        ) as old_admin_code
       from public.students s
       where s.hostel_id = v_hostel
         and (s.name ilike v_like or s.room ilike v_like or (length(v_digits) >= 3 and p_search ~ '^[0-9 +-]+$' and s.phone like '%' || v_digits || '%'))
-      order by s.name, s.id limit 30
+      order by old_admin_code desc, s.name, s.id limit 30
     ) x;
   end if;
   return v_out;
@@ -101,6 +114,7 @@ begin
   if v_hostel is null or p_kind not in ('student', 'admin') or (p_kind = 'admin' and not public.is_head_admin()) then
     raise exception 'not allowed' using errcode = '42501';
   end if;
+  perform pg_advisory_xact_lock(hashtext('pashmina:codes')); -- see save_login_code
   if p_id is not null then
     if p_kind = 'student' then
       select to_jsonb(s) into v_was from public.students s where id = p_id and hostel_id = v_hostel for update;

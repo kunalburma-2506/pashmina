@@ -19,10 +19,8 @@ export async function POST(req: Request) {
     if (!phone || !code) return fail(400, WRONG);
 
     const service = serviceSupabase();
-    const { data: used, error } = await service.rpc("use_login_code", {
-      p_phone: phone,
-      p_hash: hashLoginCode(phone, code, process.env.SUPABASE_SERVICE_ROLE_KEY ?? ""),
-    });
+    const tried = { p_phone: phone, p_hash: hashLoginCode(phone, code, process.env.SUPABASE_SERVICE_ROLE_KEY ?? "") };
+    const { data: used, error } = await service.rpc("use_login_code", tried);
     if (error) return fail(503, BUSY);
     if (!used.ok) return fail(403, WRONG);
 
@@ -40,6 +38,10 @@ export async function POST(req: Request) {
     }
     const { data: link, error: linkError } = await service.auth.admin.generateLink({ type: "magiclink", email });
     if (linkError || !link.properties?.hashed_token) return fail(503, again);
+    // Was the code replaced while we were busy? Then this ticket must not be handed out.
+    const { data: still, error: stillError } = await service.rpc("use_login_code", tried);
+    if (stillError) return fail(503, again);
+    if (!still.ok) return fail(403, WRONG);
     return Response.json({ ok: true, ticket: link.properties.hashed_token }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return fail(500, BUSY);
