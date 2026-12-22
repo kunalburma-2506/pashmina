@@ -153,7 +153,7 @@ describe("npm run head-admin", () => {
   }, 60_000);
 
   it("explains a missing or wrong number", async () => {
-    expect((await command()).out).toContain("npm run head-admin -- 98XXXXXXXX");
+    expect((await command()).out).toContain("npm run head-admin 98XXXXXXXX");
     expect((await command("123")).ok).toBe(false);
   }, 60_000);
 });

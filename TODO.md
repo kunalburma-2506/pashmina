@@ -37,6 +37,12 @@
         green tick, second scan refused, then sent and recorded.
         Needs a phone that is NOT giving this PC its internet: airplane mode would cut off
         the PC too. Close old Pashmina tabs first; each test link has a new address.
+- [x] New look, a Student / Admin first page, profiles, booking history, menu editor,
+      serving times, people and login codes, counter that follows the clock.
+- [ ] Try the new screens on a real phone.
+- [ ] Before real people use it: `npm run head-admin <your number>`, then remove the test
+      numbers in Supabase (their codes are public in the README).
+- [ ] Real SMS codes: needs a paid Twilio account (see README, "Real people and login codes").
 - [ ] Razorpay **test** keys in `.env.local` to try top-ups.
 - [x] A scheduler for the background job (cutoff charges, next week's meals): built and tested.
 - [ ] **Turn it on** for the real database: `npm run db:setup`, then `npm run db:schedule`.

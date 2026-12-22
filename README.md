@@ -5,13 +5,18 @@ default**, you **skip in one tap** before cutoff, and your **money always shows 
 it is**. The full plan is in [plan.md](plan.md).
 
 **Pashmina's own features**
-- **The Loom**: skip many meals of the week in one tap.
+- **Two sides, one app**: the first page asks *Student* or *Admin*.
+- **Today, woven**: the home screen shows the day as cloth, one thread per meal. Skip a
+  meal and its thread is pulled out.
+- **Plan my week** (the Loom): skip many meals of the week in one tap.
+- **Booking history**: every meal, with the time your pass was scanned.
 - **Meal Pass**: a signed QR per meal, fetched in the background and saved on the
   phone, so it still shows with no signal at the counter.
 - **Ledger Thread**: every top-up shows *started → waiting for bank → paid / failed*,
   and stuck payments are re-checked automatically.
 - **Saved Plates**: students see how many plates their hostel saved by skipping early.
-- **Counter screen**: the mess counter scans Meal Passes, even offline.
+- **Counter screen**: scans Meal Passes, even offline, and picks the meal by the clock.
+- **Mess office**: edit the menu and serving times, add people, make login codes.
 
 > Status: Phase 1 + counter. Tests pass and the app builds. Fake hostel data only.
 > Razorpay is in **test mode**.
@@ -30,10 +35,13 @@ it is**. The full plan is in [plan.md](plan.md).
 | `supabase/migrations/0002_counter.sql` | Counter sync and "plates served" functions |
 | `supabase/migrations/0003_round2_fixes.sql` | Brings the meal-cutoff fix to databases set up before it |
 | `supabase/migrations/0004_meal_jobs.sql` | The background job: next week's meals, cutoff charge, nightly clean-up |
+| `supabase/migrations/0005_people_menu.sql` | Admins, profiles, history, login codes, menu editing, serving times |
 | `supabase/seed.sql` | A fake hostel with 2,000 fake students and a week of meals |
 | `scripts/db-setup.mjs` | `npm run db:setup`: runs all of the above on your Supabase project |
 | `scripts/db-schedule.mjs` | `npm run db:schedule`: turns the background job on or off, or shows how it's going |
-| `app/` | Screens: `/login`, `/` (Today), `/loom`, `/pass`, `/wallet`, `/manager`, `/counter` |
+| `scripts/head-admin.mjs` | `npm run head-admin <number>`: makes you the head admin and prints a login code |
+| `app/` | Student screens: `/`, `/meals`, `/loom`, `/pass`, `/history`, `/wallet`, `/me`. Admin: `/manager`, `/counter`, `/menu`, `/people`, `/account`. First page: `/login` |
+| `lib/serving.ts` | Which meal is being served now (the counter and the home screens use it) |
 | `app/api/` | Server routes: top-up, Razorpay webhook, re-check, Meal Pass, counter sync, cron |
 | `app/sw.js/route.ts` | The offline helper (service worker), new version every build |
 | `tests/` | One test per booking and wallet rule, plus database tests |
@@ -76,16 +84,33 @@ npm test
    ahead, and save.
 6. **Run:** `npm run dev`, then open http://localhost:3000
    - Student: **99990 00001**, code **123456**
-   - Mess manager: **90000 00000**, code **654321** (lands on Headcount)
+   - Admin: **90000 00000**, code **654321**
 
 **Changing the database later:** never edit a file in `supabase/migrations` that has
-already run. Add a new one with the next number (`0005_...sql`) and run
+already run. Add a new one with the next number (`0006_...sql`) and run
 `npm run db:setup` again. It stops with a message if an applied file was edited.
 
-To log in with your own number, add yourself as a student (10 digits are fine, 91
-is added automatically), for example in the Supabase SQL editor:
-`insert into students (name, phone, hostel_id) values ('Your Name', '98XXXXXXXX', '00000000-0000-4000-8000-000000000001');`
-Real numbers need a real SMS provider in step 5.
+## Real people and login codes
+
+**1. Make yourself the head admin** with your own number. It prints a login code:
+
+```powershell
+npm run head-admin 98XXXXXXXX
+```
+
+In the app choose **Admin**, type your number, then **I have a code from the mess office**.
+Run the same command again whenever you need a new code. The demo admin is paused.
+
+**2. Add students and other admins** in the app under **People**. Tap a person, then
+**Make a login code**, and read it out or send it. Each code works once, for 10 minutes,
+and dies after 5 wrong tries. Only the head admin can add admins or make codes for them.
+
+**3. Before real people use it**, remove the test numbers in Supabase (Authentication >
+Sign In / Providers > Phone). Their codes are printed in this public file.
+
+**Codes by SMS** cost money, with any SMS company. The app is ready for it: put real
+Twilio details in the same Supabase page and "Text me a code" starts working. Until then it
+tells people to ask the mess office.
 
 **Top-ups** need Razorpay test keys (see Payments). Without them the Wallet says
 top-ups aren't switched on yet; everything else works.
@@ -103,9 +128,12 @@ top-ups aren't switched on yet; everything else works.
 
 ## Counter screen (scanning Meal Passes)
 
-Open **/counter** on the phone or tablet at the mess counter (Headcount has a button
-for it). Log in there once as the mess manager, **while online**, over https.
+Open **/counter** on the phone or tablet at the mess counter (the admin home has a button
+for it). Log in there once as an admin, **while online**, over https.
 
+- It picks the meal by the clock: Breakfast in the morning, then each next meal from 30
+  minutes before it starts. You can pick another by hand; that holds until the next meal.
+  Set the serving times under **Menu > Times**.
 - It saves the public key and a week of meals, so after that it keeps working with
   **no internet**. It checks each pass's signature on the device and remembers every
   pass it accepted, so the same pass is refused the second time.

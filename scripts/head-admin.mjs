@@ -1,5 +1,5 @@
 // For the owner, on this computer: make a phone number the head admin, and get a login code.
-//   npm run head-admin -- 98XXXXXXXX
+//   npm run head-admin 98XXXXXXXX
 // Run it again any time to get a new code for the same number. The head admin is the only
 // one who can add other admins, and nobody can make a code for them from inside the app.
 import pg from "pg";
@@ -11,7 +11,7 @@ const stop = (text) => {
   process.exit(1);
 };
 const phone = normalPhone(process.argv.slice(2).join(""));
-if (!phone) stop("Type the 10-digit mobile number after the command, like this:\n  npm run head-admin -- 98XXXXXXXX");
+if (!phone) stop("Type the 10-digit mobile number after the command, like this:\n  npm run head-admin 98XXXXXXXX");
 const dbUrl = buildDbUrl();
 if (dbUrl === "") stop(PASSWORD_MISSING);
 const apiUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.replace(/\/+$/, "");
