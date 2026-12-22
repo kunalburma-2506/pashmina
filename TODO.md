@@ -2,15 +2,11 @@
 
 ## Pushing to GitHub: never all at once
 - [ ] Don't run `git push` yourself. Just commit.
-- [ ] Every day at **8 pm** the Windows task **"Pashmina daily push"** does it:
-  1. **Pulls and checks** GitHub: GitHub's history must match this PC's. If GitHub
-     has something this PC doesn't, it stops and pushes nothing.
-  2. **Collects** every commit not yet on GitHub (oldest first).
-  3. **Checks** the next **2 commits** in a separate folder: type check + all tests.
-  4. **Pushes them only if everything passed**, then confirms GitHub shows them.
-- [ ] Look at the log now and then: `C:\Users\Kunal\Pashmina-push\push-log.txt`
-  - "NOT PUSHED" or "STOPPED" → ask Claude to look at the log and fix it.
-- [ ] The PC must be on (and you logged in) at 8 pm; otherwise it runs at next login.
+- [ ] The separate project **Github Profile Maxxing** does it, at **7 am** and **11 pm**. It pushes
+      at most 2 commits a day in total, oldest first, and only if the type check and all
+      tests pass. Pull requests, issues and code reviews happen there too.
+- [ ] What was pushed and what is waiting: `PUSHES.md` in that project.
+- [ ] The PC must be on (and you logged in). If it was asleep, the push runs soon after.
 
 ## Code reviews
 - [ ] The automatic check (type check + tests) runs before every daily push.
