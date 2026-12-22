@@ -440,9 +440,12 @@ export default function CounterPage() {
         <div className="counter-panel">
           <h1>Counter</h1>
           <p>
-            The counter must be opened over a secure (https) address. Without it, the phone can&apos;t check pass signatures or use the
-            camera.
+            The scanner needs a secure address, one that starts with https. Without it, phones don&apos;t allow the camera, and passes
+            can&apos;t be checked.
           </p>
+          <Link className="button" href="/manager" style={{ marginTop: 16 }}>
+            Back to admin home
+          </Link>
         </div>
       </main>
     );
