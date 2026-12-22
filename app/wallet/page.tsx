@@ -1,9 +1,9 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import NotLinked from "@/components/NotLinked";
-import Shell, { StatusNote, Toast } from "@/components/Shell";
-import { apiFetch, NeedsLogin } from "@/components/session";
-import { istTime, useStudent } from "@/components/useStudent";
+import Shell, { StatusNote, Toast, useToast } from "@/components/Shell";
+import { apiFetch, loadIdentity, NeedsLogin } from "@/components/session";
+import { dayName, istDate, istTime, useStudent } from "@/components/useStudent";
 import { rupees, threadSteps, type TxStatus } from "@/lib/rules/wallet";
 
 interface Tx {
@@ -51,22 +51,50 @@ function loadCheckout(): Promise<boolean> {
 
 const viewKey = (studentId: string) => `pashmina-wallet:${studentId}`;
 
+function savedView(studentId: string): WalletView | null {
+  try {
+    return JSON.parse(localStorage.getItem(viewKey(studentId)) ?? "null") as WalletView | null;
+  } catch {
+    return null;
+  }
+}
+
+/** "9:10 pm", or "Sun, 20 Dec 9:10 pm" when it wasn't today. */
+function asOf(iso: string): string {
+  const day = istDate(0, new Date(iso));
+  return day === istDate() ? istTime(iso) : `${dayName(day)} ${istTime(iso)}`;
+}
+
 // Wallet + Ledger Thread: every rupee shows plainly where it is.
 export default function WalletPage() {
   const { supabase, studentId, ready, offline, problem, retry, checked } = useStudent();
-  const [view, setView] = useState<WalletView | null>(null);
-  const [stale, setStale] = useState(false); // showing a saved copy, not live numbers
+  const [shown, setShown] = useState<{ studentId: string; view: WalletView | null } | null>(null);
+  // Never someone else's numbers, if another person used this phone before.
+  const view = shown && (!studentId || shown.studentId === studentId) ? shown.view : null;
+  // checking = first look; live = numbers from the server; stale = can't reach it
+  const [status, setStatus] = useState<"checking" | "live" | "stale">("checking");
+  const stale = status === "stale";
+  const latest = useRef(0);
   const [busy, setBusy] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, say] = useToast();
   const [needsLogin, setNeedsLogin] = useState(false);
 
-  const say = useCallback((t: string) => {
-    setToast(t);
-    setTimeout(() => setToast(null), 4000);
+  // Straight away: the last balance this phone knows, marked with its time.
+  useEffect(() => {
+    const id = loadIdentity()?.studentId;
+    if (id) setShown((v) => v ?? { studentId: id, view: savedView(id) });
   }, []);
 
   const refresh = useCallback(async () => {
     if (!supabase || !studentId) return;
+    const mine = ++latest.current;
+    const keepLastKnown = () => {
+      // Never show ₹0 just because the network failed: keep the last known numbers.
+      setStatus("stale");
+      setShown((v) => (v?.studentId === studentId && v.view ? v : { studentId, view: savedView(studentId) }));
+    };
+    // useStudent already knows the server can't be reached: don't wait ~25 s to find out again.
+    if (offline) return keepLastKnown();
     const [w, t] = await Promise.all([
       supabase.from("wallets").select("balance_paise").maybeSingle(),
       supabase
@@ -75,32 +103,21 @@ export default function WalletPage() {
         .order("created_at", { ascending: false })
         .limit(30),
     ]);
-    if (w.error || t.error) {
-      // Never show ₹0 just because the network failed: keep the last known numbers.
-      setStale(true);
-      setView((v) => {
-        if (v) return v;
-        try {
-          return JSON.parse(localStorage.getItem(viewKey(studentId)) ?? "null") as WalletView | null;
-        } catch {
-          return null;
-        }
-      });
-      return;
-    }
+    if (mine !== latest.current) return; // a newer refresh is on its way
+    if (w.error || t.error) return keepLastKnown();
     const next: WalletView = {
       balance: w.data ? Number(w.data.balance_paise) : 0,
       txs: (t.data ?? []) as Tx[],
       savedAt: new Date().toISOString(),
     };
-    setView(next);
-    setStale(false);
+    setShown({ studentId, view: next });
+    setStatus("live");
     try {
       localStorage.setItem(viewKey(studentId), JSON.stringify(next));
     } catch {
       // ignore
     }
-  }, [supabase, studentId]);
+  }, [supabase, studentId, offline]);
 
   const recheck = useCallback(
     async (checkoutReturn?: Record<string, string>): Promise<boolean> => {
@@ -124,14 +141,14 @@ export default function WalletPage() {
   );
 
   useEffect(() => {
+    refresh(); // show the balance now; re-checking payments can take a while
     if (studentId && !offline) recheck();
-    else if (studentId) refresh();
   }, [studentId, offline, recheck, refresh, checked]);
 
   // Couldn't reach the server: try again by itself (connection back, app reopened, every 30 s).
   useEffect(() => {
-    if (!stale) return;
-    const again = () => refresh();
+    if (!stale || offline) return; // while offline, useStudent does the re-checking
+    const again = retry; // checks the login too (it may have ended), then reloads
     const onVisible = () => document.visibilityState === "visible" && again();
     window.addEventListener("online", again);
     document.addEventListener("visibilitychange", onVisible);
@@ -141,7 +158,7 @@ export default function WalletPage() {
       document.removeEventListener("visibilitychange", onVisible);
       clearInterval(id);
     };
-  }, [stale, refresh]);
+  }, [stale, offline, retry]);
 
   // While anything is pending, quietly re-check every 30 seconds.
   const hasPending = !!view?.txs.some((t) => t.status === "pending");
@@ -218,18 +235,18 @@ export default function WalletPage() {
       )}
       {stale && (
         <p className="note bad">
-          {view ? `Can't reach the server. Showing your balance as of ${istTime(view.savedAt)}.` : "Can't reach the server right now."}{" "}
-          <button type="button" className="link-button" onClick={() => refresh()}>
+          {view ? `Can't reach the server. Showing your balance as of ${asOf(view.savedAt)}.` : "Can't reach the server right now."}{" "}
+          <button type="button" className="link-button" onClick={retry}>
             Try again
           </button>
         </p>
       )}
       <div className="card">
-        <div className="note">Balance</div>
+        <div className="note">Balance{status === "checking" && view ? ` as of ${asOf(view.savedAt)}, checking…` : ""}</div>
         <div className="balance">{view ? rupees(view.balance) : stale ? "–" : "…"}</div>
         <div className="row">
           {[20000, 50000, 100000].map((p) => (
-            <button key={p} type="button" className="saffron" disabled={busy || offline || stale} onClick={() => topUp(p)}>
+            <button key={p} type="button" className="saffron" disabled={busy || offline || status !== "live"} onClick={() => topUp(p)}>
               Add {rupees(p)}
             </button>
           ))}

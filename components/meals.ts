@@ -43,6 +43,11 @@ function inRange(map: Record<string, MealWithStatus>, from: string, to: string):
     .sort((a, b) => a.cutoff_at.localeCompare(b.cutoff_at));
 }
 
+/** The meals this phone has saved between two dates (no network). */
+export function savedMeals(studentId: string, from: string, to: string): MealWithStatus[] {
+  return inRange(readCache(studentId), from, to);
+}
+
 /**
  * Loads meals between two dates plus this student's booking for each.
  * Saves them on the phone so the menu still shows offline.
@@ -80,7 +85,7 @@ export async function loadMeals(
     writeCache(studentId, map);
     return { meals: result, offline: false };
   } catch {
-    return { meals: inRange(readCache(studentId), from, to), offline: true };
+    return { meals: savedMeals(studentId, from, to), offline: true };
   }
 }
 

@@ -1,4 +1,5 @@
 "use client";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -10,6 +11,23 @@ const tabs = [
   { href: "/pass", label: "Pass", icon: "🎟️" },
   { href: "/wallet", label: "Wallet", icon: "🪙" },
 ];
+
+export function LogoutButton({ supabase, className }: { supabase: SupabaseClient | null; className: string }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      type="button"
+      className={className}
+      disabled={busy}
+      onClick={() => {
+        setBusy(true);
+        logout(supabase);
+      }}
+    >
+      {busy ? "Logging out…" : "Log out"}
+    </button>
+  );
+}
 
 /** Page frame: brand line on top (with Log out when logged in), tabs at the bottom. */
 export default function Shell({
@@ -34,11 +52,7 @@ export default function Shell({
           <h1>{title}</h1>
           <div className="brand-side">
             {subtitle && <small>{subtitle}</small>}
-            {supabase && (
-              <button type="button" className="link-button" onClick={() => logout(supabase)}>
-                Log out
-              </button>
-            )}
+            {supabase && <LogoutButton supabase={supabase} className="link-button" />}
           </div>
         </header>
         {children}
@@ -55,6 +69,19 @@ export default function Shell({
       )}
     </>
   );
+}
+
+/** The toast text and a say() that shows a message; a new one replaces the old one. */
+export function useToast(): [string | null, (text: string) => void] {
+  const [text, setText] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const say = useCallback((next: string) => {
+    clearTimeout(timer.current); // or the old message's timer would hide the new one early
+    setText(next);
+    timer.current = setTimeout(() => setText(null), Math.max(3500, next.length * 70)); // time to read it
+  }, []);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  return [text, say];
 }
 
 /** Small message that fades after a few seconds. */
@@ -89,11 +116,7 @@ export function StatusNote({
               Try again
             </button>
           )}
-          {supabase && (
-            <button type="button" className="soft" onClick={() => logout(supabase)}>
-              Log out
-            </button>
-          )}
+          {supabase && <LogoutButton supabase={supabase} className="soft" />}
         </div>
       </div>
     );

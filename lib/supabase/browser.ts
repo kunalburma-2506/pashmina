@@ -1,12 +1,15 @@
 // Supabase client for the browser. Uses only the public (publishable/anon) key:
 // Row Level Security in the database decides what each student can see.
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { timeoutFor } from "./timeouts";
 
 let client: SupabaseClient | null = null;
 
-/** Every request gives up after 8 s, so bad hostel wifi never hangs a screen forever. */
-const fetchWithTimeout: typeof fetch = (input, init) =>
-  fetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(8_000) });
+/** Every request gives up at some point, so bad hostel wifi never hangs a screen forever. */
+const fetchWithTimeout: typeof fetch = (input, init) => {
+  const url = input instanceof Request ? input.url : String(input);
+  return fetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(timeoutFor(url)) });
+};
 
 export function browserSupabase(): SupabaseClient {
   if (!client) {

@@ -137,8 +137,8 @@ export function useStudent(): StudentState {
 }
 
 /** India date as YYYY-MM-DD. */
-export function istDate(offsetDays = 0): string {
-  const d = new Date(Date.now() + offsetDays * 86_400_000);
+export function istDate(offsetDays = 0, from = new Date()): string {
+  const d = new Date(from.getTime() + offsetDays * 86_400_000);
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(d);
 }
 

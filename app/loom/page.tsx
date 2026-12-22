@@ -1,9 +1,10 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import NotLinked from "@/components/NotLinked";
-import Shell, { StatusNote, Toast } from "@/components/Shell";
-import { isOpen, loadMeals, type MealWithStatus } from "@/components/meals";
+import Shell, { StatusNote, Toast, useToast } from "@/components/Shell";
+import { isOpen, updateCachedStatus } from "@/components/meals";
 import { forgetPass, prefetchPasses } from "@/components/passes";
+import { useMeals } from "@/components/useMeals";
 import { dayName, istDate, newTapKey, useIstToday, useStudent, withRetry } from "@/components/useStudent";
 import { reasonText, type RefuseReason } from "@/lib/rules/booking";
 
@@ -13,34 +14,14 @@ type BulkResult = { meal_id: string; ok: boolean; status?: string; reason?: Refu
 // The Loom: the whole week as a grid. Pick many meals, skip them in one tap.
 // Booking rule 6: each meal is checked against its own cutoff.
 export default function LoomPage() {
-  const { supabase, studentId, ready, offline: startedOffline, problem, retry, checked } = useStudent();
+  const student = useStudent();
+  const { supabase, studentId, ready, offline: startedOffline, problem, retry } = student;
   const today = useIstToday();
-  const [meals, setMeals] = useState<MealWithStatus[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [offline, setOffline] = useState(false);
+  const { meals, loaded, live, offline, refresh } = useMeals(student, today, istDate(6));
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<string[]>([]);
-  const [toast, setToast] = useState<string | null>(null);
-
-  const say = useCallback((t: string) => {
-    setToast(t);
-    setTimeout(() => setToast(null), 3500);
-  }, []);
-
-  const refresh = useCallback(async (): Promise<MealWithStatus[]> => {
-    if (!supabase || !studentId) return [];
-    const r = await loadMeals(supabase, studentId, today, istDate(6));
-    setMeals(r.meals);
-    setOffline(r.offline);
-    setLoaded(true);
-    return r.meals;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [supabase, studentId, today, checked]);
-
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
+  const [toast, say] = useToast();
 
   function flip(id: string) {
     setPicked((p) => {
@@ -57,6 +38,13 @@ export default function LoomPage() {
     setReport([]);
     const ids = [...picked];
     const key = newTapKey();
+    const doneText = (n: number) => `${status === "skipped" ? "Skipped" : "Put back"} ${n} meal${n === 1 ? "" : "s"}.`;
+    // The NEW statuses, so meals just put back get their passes.
+    const reload = async () => {
+      const fresh = await refresh();
+      if (fresh.live && status === "booked") prefetchPasses(supabase, studentId, fresh.meals.filter((m) => m.date <= istDate(1)));
+      return fresh;
+    };
     try {
       const results = await withRetry(async () => {
         const { data, error } = await supabase.rpc("set_bookings_bulk", { p_meal_ids: ids, p_status: status, p_key: key });
@@ -69,8 +57,11 @@ export default function LoomPage() {
       }
       const done = results.filter((r) => r.ok);
       const notDone = results.filter((r) => !r.ok);
-      for (const r of done) if (status === "skipped") forgetPass(studentId, r.meal_id);
-      say(status === "skipped" ? `Skipped ${done.length} meal${done.length === 1 ? "" : "s"}.` : `Put back ${done.length} meal${done.length === 1 ? "" : "s"}.`);
+      for (const r of done) {
+        updateCachedStatus(studentId, r.meal_id, status);
+        if (status === "skipped") forgetPass(studentId, r.meal_id);
+      }
+      say(doneText(done.length));
       setReport(
         notDone.map((r) => {
           const meal = meals.find((m) => m.id === r.meal_id);
@@ -79,10 +70,19 @@ export default function LoomPage() {
         }),
       );
       setPicked(new Set());
-      const fresh = await refresh(); // the NEW statuses, so meals just put back get passes
-      if (status === "booked") prefetchPasses(supabase, studentId, fresh.filter((m) => m.date <= istDate(1)));
+      await reload();
     } catch {
-      say("No connection, so nothing changed. Please try again.");
+      // No answer arrived. The change may still have been saved, so ask instead of guessing.
+      say("Couldn't confirm that. Checking…");
+      const fresh = await reload();
+      if (!fresh.live) {
+        say("No connection, so we can't tell if that was saved. The real status will show once you're back online.");
+      } else if (ids.every((id) => fresh.meals.find((m) => m.id === id)?.status === status)) {
+        setPicked(new Set());
+        say(doneText(ids.length));
+      } else {
+        say("That didn't all go through. The grid shows what is saved now.");
+      }
     } finally {
       setBusy(false);
     }
@@ -104,15 +104,14 @@ export default function LoomPage() {
   }
 
   const days = [...new Set(meals.map((m) => m.date))];
-  const isOffline = offline || startedOffline;
 
   return (
     <Shell title="The Loom" subtitle="plan your week" supabase={supabase}>
       <p className="note">Going home for the weekend? Tap the meals you&apos;ll miss, then skip them all at once.</p>
-      <StatusNote offline={isOffline} problem={null} />
-      {(!ready || (studentId && !loaded)) && <p className="note">Weaving your week…</p>}
+      <StatusNote offline={offline} problem={null} />
+      {!loaded && meals.length === 0 && <p className="note">Weaving your week…</p>}
       {loaded && meals.length === 0 && (
-        <p className="note">{isOffline ? "Nothing is saved on this phone yet. Connect once to load the week." : "No meals listed for this week yet."}</p>
+        <p className="note">{offline ? "Nothing is saved on this phone yet. Connect once to load the week." : "No meals listed for this week yet."}</p>
       )}
       {meals.length > 0 && (
         <div className="card" style={{ padding: 8, overflowX: "auto" }}>
@@ -146,7 +145,7 @@ export default function LoomPage() {
                         <button
                           type="button"
                           className={cls}
-                          disabled={!open || isOffline || busy || meal.status === "consumed"}
+                          disabled={!open || !live || busy || meal.status === "consumed"}
                           onClick={() => flip(meal.id)}
                           aria-pressed={picked.has(meal.id)}
                           aria-label={`${dayName(day)} ${t}: ${label}${open ? "" : ", closed"}`}
@@ -163,10 +162,10 @@ export default function LoomPage() {
         </div>
       )}
       <div className="row">
-        <button type="button" onClick={() => apply("skipped")} disabled={busy || picked.size === 0 || isOffline}>
+        <button type="button" onClick={() => apply("skipped")} disabled={busy || picked.size === 0 || !live}>
           {busy ? "Saving…" : `Skip ${picked.size || ""} selected`}
         </button>
-        <button type="button" className="soft" onClick={() => apply("booked")} disabled={busy || picked.size === 0 || isOffline}>
+        <button type="button" className="soft" onClick={() => apply("booked")} disabled={busy || picked.size === 0 || !live}>
           Put back selected
         </button>
       </div>

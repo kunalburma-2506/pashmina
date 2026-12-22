@@ -56,6 +56,10 @@ export default function LoginPage() {
   /** After a good code: are you a student, the manager, or not on the list? */
   async function whereToGo() {
     const supabase = browserSupabase();
+    const { data: s } = await supabase.auth.getSession();
+    const userId = s.session?.user.id;
+    const previous = loadIdentity();
+    if (userId && previous && previous.userId !== userId) clearPersonalData(); // a different person used this phone
     const { data, error } = await supabase.rpc("whoami");
     if (error || !data) {
       setStep("linked-check");
@@ -63,13 +67,7 @@ export default function LoginPage() {
       return;
     }
     const who = data as { student_id: string | null; manager: boolean };
-    const { data: s } = await supabase.auth.getSession();
-    const userId = s.session?.user.id;
-    if (userId) {
-      const previous = loadIdentity();
-      if (previous && previous.userId !== userId) clearPersonalData(); // a different person used this phone
-      saveIdentity({ userId, studentId: who.student_id, manager: who.manager });
-    }
+    if (userId) saveIdentity({ userId, studentId: who.student_id, manager: who.manager });
     if (who.student_id) router.replace(nextPage("/"));
     else if (who.manager) router.replace(nextPage("/manager"));
     else {
@@ -87,7 +85,7 @@ export default function LoginPage() {
       if (error) {
         setMessage(
           isAuthRetryableFetchError(error)
-            ? "No connection. Please check the internet and try again."
+            ? "No answer from the server. Please try again. If the code isn't accepted then, ask for a new one."
             : "That code didn't work. It may be wrong or expired: ask for a new one.",
         );
         return;

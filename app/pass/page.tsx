@@ -3,9 +3,9 @@ import { useCallback, useEffect, useState } from "react";
 import QRCode from "qrcode";
 import NotLinked from "@/components/NotLinked";
 import Shell, { StatusNote } from "@/components/Shell";
-import { loadMeals } from "@/components/meals";
 import { fetchPass, prefetchPasses, savedPass, savedPassesForDay, type SavedPass } from "@/components/passes";
 import { loadIdentity, NeedsLogin } from "@/components/session";
+import { useMeals } from "@/components/useMeals";
 import { dayName, useIstToday, useStudent } from "@/components/useStudent";
 
 interface PassRow {
@@ -25,12 +25,12 @@ function savedRows(studentId: string, date: string): PassRow[] {
 // Meal Pass: a signed QR for each meal you're eating today. Saved on the phone, so
 // it shows at the counter with no signal, straight away, even if the login expired.
 export default function PassPage() {
-  const { supabase, studentId, ready, offline: startedOffline, problem, retry, checked } = useStudent();
+  const student = useStudent();
+  const { supabase, studentId, ready, offline: startedOffline, problem, retry } = student;
   const today = useIstToday();
+  const { meals, loaded, live, offline } = useMeals(student, today, today);
   const [rows, setRows] = useState<PassRow[]>([]);
   const [qr, setQr] = useState<Record<string, string>>({});
-  const [loaded, setLoaded] = useState(false);
-  const [offline, setOffline] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [busyMeal, setBusyMeal] = useState<string | null>(null);
 
@@ -40,45 +40,28 @@ export default function PassPage() {
     setQr(images);
   }, []);
 
-  // 1. Instantly: whatever is saved on this phone. No login check, no network.
+  // Straight away: whatever is saved on this phone, with no login check and no network.
+  // Once the live list is in: missing passes are fetched in the background.
   useEffect(() => {
-    const id = loadIdentity()?.studentId;
+    const id = studentId ?? loadIdentity()?.studentId;
     if (!id) return;
-    const saved = savedRows(id, today);
-    if (saved.length > 0) {
-      setRows(saved);
-      draw(saved);
-    }
-  }, [today, draw]);
-
-  // 2. Then: the real meal list (or the saved one), and missing passes in the background.
-  const load = useCallback(async () => {
-    if (!supabase || !studentId) return;
-    const r = await loadMeals(supabase, studentId, today, today);
-    const build = (): PassRow[] => {
-      const eating = r.meals.filter((m) => m.status !== "skipped");
-      const list: PassRow[] = eating.map((m) => ({ mealId: m.id, type: m.type, date: m.date, pass: savedPass(studentId, m.id) }));
+    let cancelled = false;
+    const show = async () => {
+      if (cancelled) return;
+      const eating = meals.filter((m) => m.status !== "skipped");
+      const list: PassRow[] = eating.map((m) => ({ mealId: m.id, type: m.type, date: m.date, pass: savedPass(id, m.id) }));
       // Saved passes for meals the list doesn't know about (no saved menu): still show them.
-      const known = new Set(r.meals.map((m) => m.id));
-      for (const s of savedRows(studentId, today)) if (!known.has(s.mealId)) list.push(s);
-      return list;
-    };
-    let list = build();
-    setRows(list);
-    setOffline(r.offline);
-    setLoaded(true);
-    await draw(list);
-    if (!r.offline) {
-      await prefetchPasses(supabase, studentId, r.meals.filter((m) => m.status !== "skipped"));
-      list = build();
+      const known = new Set(meals.map((m) => m.id));
+      for (const s of savedRows(id, today)) if (!known.has(s.mealId)) list.push(s);
       setRows(list);
       await draw(list);
-    }
-  }, [supabase, studentId, today, draw]);
-
-  useEffect(() => {
-    load();
-  }, [load, checked]);
+    };
+    show();
+    if (live && supabase) prefetchPasses(supabase, id, meals).then(show);
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase, studentId, meals, live, today, draw]);
 
   async function getPass(row: PassRow) {
     if (!supabase || !studentId) return;
@@ -118,16 +101,14 @@ export default function PassPage() {
     );
   }
 
-  const isOffline = offline || startedOffline;
-
   return (
     <Shell title="Meal Pass" subtitle={dayName(today)} supabase={supabase}>
       <p className="note">Show this at the counter. Once it&apos;s saved, it works even with no signal.</p>
-      <StatusNote offline={isOffline} problem={null} />
+      <StatusNote offline={offline} problem={null} />
       {message && <p className="note bad">{message}</p>}
       {rows.length === 0 && !loaded && <p className="note">Getting your passes…</p>}
       {loaded && rows.length === 0 && (
-        <p className="note">{isOffline ? "No pass is saved on this phone for today. Connect once to get it." : "No meals for you today."}</p>
+        <p className="note">{offline ? "No pass is saved on this phone for today. Connect once to get it." : "No meals for you today."}</p>
       )}
       {rows.map((row) => (
         <div key={row.mealId} className="card" style={{ textAlign: "center" }}>
@@ -136,7 +117,7 @@ export default function PassPage() {
             // eslint-disable-next-line @next/next/no-img-element
             <img className="qr" src={qr[row.mealId]} alt={`Meal Pass QR code for ${row.type}`} />
           ) : (
-            <button type="button" onClick={() => getPass(row)} disabled={isOffline || !supabase || busyMeal === row.mealId}>
+            <button type="button" onClick={() => getPass(row)} disabled={!live || busyMeal === row.mealId}>
               {busyMeal === row.mealId ? "Getting pass…" : "Get pass"}
             </button>
           )}

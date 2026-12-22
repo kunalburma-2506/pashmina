@@ -1,7 +1,7 @@
 "use client";
 // Who is logged in on this phone, remembered so the app still works offline,
 // plus helpers for calling our server with a FRESH login token.
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { isAuthRetryableFetchError, type SupabaseClient } from "@supabase/supabase-js";
 
 const IDENTITY_KEY = "pashmina-identity";
 
@@ -43,14 +43,15 @@ export function clearPersonalData() {
   }
 }
 
-/** A login token that is valid right now (Supabase refreshes it if needed). */
-export async function freshToken(supabase: SupabaseClient): Promise<string | null> {
-  try {
-    const { data } = await supabase.auth.getSession();
-    return data.session?.access_token ?? null;
-  } catch {
-    return null;
-  }
+/**
+ * A login token that is valid right now (Supabase refreshes it if needed).
+ * null = logged out. Throws if the login service couldn't be reached: that is a
+ * connection problem, not a logout.
+ */
+async function freshToken(supabase: SupabaseClient): Promise<string | null> {
+  const { data, error } = await supabase.auth.getSession();
+  if (!data.session && isAuthRetryableFetchError(error)) throw error;
+  return data.session?.access_token ?? null;
 }
 
 export class NeedsLogin extends Error {}
@@ -67,29 +68,47 @@ export async function apiFetch(supabase: SupabaseClient, url: string, init: Requ
   return res;
 }
 
-/** Log out on this phone and forget the person's saved data. Works offline too. */
-export async function logout(supabase: SupabaseClient | null) {
-  // signOut() does not throw when offline: it returns an error and may keep the
-  // session. So: try the full log-out, and if it reports an error, at least forget
-  // the login on this phone.
+/** Supabase's saved login in this browser. */
+const isLoginKey = (key: string) => key.startsWith("sb-") && key.includes("auth-token");
+
+/** The current login token as saved in this browser, read without any network. */
+function savedToken(): string | null {
   try {
-    const { error } = (await supabase?.auth.signOut()) ?? { error: null };
-    if (error) await supabase?.auth.signOut({ scope: "local" });
+    const key = Object.keys(localStorage).find((k) => isLoginKey(k) && k.endsWith("auth-token"));
+    const saved = key ? (JSON.parse(localStorage.getItem(key) ?? "null") as { access_token?: unknown } | null) : null;
+    return typeof saved?.access_token === "string" ? saved.access_token : null;
   } catch {
-    try {
-      await supabase?.auth.signOut({ scope: "local" });
-    } catch {
-      // ignore
-    }
+    return null;
   }
-  // Last safety net: remove Supabase's saved login from this browser.
+}
+
+function forgetEverything() {
   try {
-    for (const key of Object.keys(localStorage)) {
-      if (key.startsWith("sb-") && key.includes("auth-token")) localStorage.removeItem(key);
-    }
+    for (const key of Object.keys(localStorage)) if (isLoginKey(key)) localStorage.removeItem(key);
   } catch {
     // ignore
   }
   clearPersonalData();
-  window.location.href = "/login";
+}
+
+const SIGN_OUT_WAIT_MS = 3000;
+
+/**
+ * Log out. The phone forgets the login and the person's data FIRST, before any
+ * network, so closing the app straight after the tap is safe even with no signal.
+ * Then Supabase is told to end the login everywhere, for at most 3 seconds.
+ */
+export async function logout(supabase: SupabaseClient | null) {
+  const token = savedToken();
+  forgetEverything();
+  // A login refresh that was already on its way could save the login again.
+  window.addEventListener("pagehide", forgetEverything);
+  if (supabase && token) {
+    await Promise.race([
+      supabase.auth.admin.signOut(token, "global").catch(() => {}),
+      new Promise((r) => setTimeout(r, SIGN_OUT_WAIT_MS)),
+    ]);
+  }
+  forgetEverything();
+  window.location.replace("/login");
 }
