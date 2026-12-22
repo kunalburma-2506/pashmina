@@ -136,10 +136,19 @@ begin
 end;
 $$;
 
--- Log these phone numbers out everywhere (a login already opened lasts up to an hour more).
+-- Log these phone numbers out everywhere (a login already opened lasts up to an hour more),
+-- and close the ways back in: a password set by whoever was logged in, and a login ticket
+-- that was asked for but not used yet ('epoch' makes it long expired). In that order, so a
+-- login at the same moment is either refused or ended.
 create function public.end_logins(p_phones text[]) returns void
 language plpgsql security definer set search_path = public as $$
 begin
+  if exists (select 1 from information_schema.columns where table_schema = 'auth' and table_name = 'users' and column_name = 'encrypted_password') then
+    execute 'update auth.users set encrypted_password = null where phone = any($1) and encrypted_password is not null' using p_phones;
+  end if;
+  if exists (select 1 from information_schema.columns where table_schema = 'auth' and table_name = 'users' and column_name = 'recovery_sent_at') then
+    execute 'update auth.users set recovery_sent_at = ''epoch'' where phone = any($1) and recovery_sent_at is not null' using p_phones;
+  end if;
   if to_regclass('auth.sessions') is not null then
     execute 'delete from auth.sessions where user_id in (select id from auth.users where phone = any($1))' using p_phones;
   end if;
@@ -415,8 +424,19 @@ begin
   -- to: unused codes, and logins someone may already have made with one.
   delete from public.login_codes c
     where (c.phone = v_old_phone and (v_old_phone <> v_phone or not v_active)) or (p_kind = 'admin' and c.phone = v_phone);
-  if v_old_phone <> v_phone or (p_kind = 'admin' and p_id is null) then
-    perform public.end_logins(array[v_old_phone, v_phone]);
+  if p_id is null or v_old_phone <> v_phone then
+    -- Also for a new student: before being listed, their number may have been used by a
+    -- stranger. But staff who list an admin's number as a student don't log that admin out.
+    perform public.end_logins(array(
+      select x from unnest(array[v_old_phone, v_phone]) as x
+      where p_kind = 'admin' or not exists (
+        select 1 from auth.users u
+        where u.phone = x and (
+          exists (select 1 from public.admins a where a.auth_user_id = u.id)
+          or exists (select 1 from public.hostels h where h.mess_manager_id = u.id)
+        )
+      )
+    ));
   end if;
   return jsonb_build_object('ok', true, 'id', v_id);
 end;

@@ -33,7 +33,7 @@ beforeAll(async () => {
   await db.exec(`
     create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
     create schema auth;
-    create table auth.users (id uuid primary key, phone text unique, email text, encrypted_password text);
+    create table auth.users (id uuid primary key, phone text unique, email text, encrypted_password text, recovery_sent_at timestamptz);
     create table auth.sessions (id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users(id));
     create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
     grant usage on schema auth, public to anon, authenticated, service_role;
@@ -173,6 +173,43 @@ describe("old screens and old logins", () => {
     await call("save_person", "student", ravi, { phone: PHONE.ravi });
     await as(RAVI);
     await call("whoami");
+  });
+
+  it("whoever was in the account can't come back once its owner becomes an admin", async () => {
+    const ravi = PHONE.ravi;
+    await as(null, "admin");
+    await db.query("update auth.users set encrypted_password = 'set by a dishonest admin', recovery_sent_at = now() where phone = $1", [ravi]);
+    await logIn(RAVI);
+    await as(HEAD);
+    const added = await call("save_person", "admin", null, { name: "Ravi", phone: ravi });
+    await as(null, "admin");
+    expect(await row("select encrypted_password as p, recovery_sent_at = 'epoch' as expired from auth.users where phone = $1", [ravi])).toEqual({ p: null, expired: true });
+    expect(await sessions(RAVI)).toBe(0);
+    await as(null, "admin");
+    await db.query("delete from admins where id = $1", [added.id]);
+  });
+
+  it("a stranger who used a number before it was listed is out when it is", async () => {
+    const id = "20000000-0000-4000-8000-000000000008";
+    await as(null, "admin");
+    await db.query("insert into auth.users (id, phone, encrypted_password) values ($1, '919800000091', 'stranger')", [id]);
+    await logIn(id);
+    await as(STAFF);
+    await call("save_person", "student", null, { name: "Late", phone: "9800000091" });
+    expect(await sessions(id)).toBe(0);
+    await as(null, "admin");
+    expect((await row<{ p: string | null }>("select encrypted_password as p from auth.users where id = $1", [id])).p).toBeNull();
+  });
+
+  it("staff can't log the head admin out by listing their number as a student", async () => {
+    await logIn(HEAD);
+    await as(STAFF);
+    const trick = (await call("save_person", "student", null, { name: "Trick", phone: PHONE.head })).id;
+    await as(STAFF);
+    await call("save_person", "student", trick, { phone: "9800000092" });
+    expect(await sessions(HEAD)).toBe(1);
+    await as(null, "admin");
+    await db.query("delete from students where id = $1", [trick]);
   });
 
   it("a password someone else set on this number is wiped at the first login", async () => {
