@@ -548,9 +548,9 @@ describe("audit fixes: access, phones, wallets, meals, whoami", () => {
     expect(ravi.w.student_id).toBeTruthy();
     expect(ravi.w.manager).toBe(false);
     await asUser(MANAGER_USER);
-    expect((await one<{ w: unknown }>("select whoami() as w")).w).toEqual({ student_id: null, manager: true });
+    expect((await one<{ w: unknown }>("select whoami() as w")).w).toMatchObject({ student_id: null, manager: true, head: true, hostel: { id: HOSTEL } });
     await asUser(STRANGER_USER);
-    expect((await one<{ w: unknown }>("select whoami() as w")).w).toEqual({ student_id: null, manager: false });
+    expect((await one<{ w: unknown }>("select whoami() as w")).w).toEqual({ student_id: null, manager: false, head: false, hostel: null });
   });
 
   it("ensure_meals adds the coming days and never duplicates", async () => {

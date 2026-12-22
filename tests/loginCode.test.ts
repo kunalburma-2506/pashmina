@@ -1,0 +1,159 @@
+// Login codes end to end: the two web routes and the owner's command, against the real
+// database rules (PGlite) and a pretend Supabase that makes logins and login tickets.
+import { execFile } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { PGlite } from "@electric-sql/pglite";
+import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { POST as makeCode } from "../app/api/admin/login-code/route";
+import { POST as useCode } from "../app/api/login/code/route";
+import { hashLoginCode, newLoginCode, normalPhone } from "../lib/server/loginCode.mjs";
+
+const root = join(__dirname, "..");
+const HOSTEL = "00000000-0000-4000-8000-0000000000a1";
+const HEAD = "20000000-0000-4000-8000-000000000001";
+let db: PGlite, sql: PGLiteSocketServer, api: Server;
+let ticketFor: string | null = null;
+let linksWork = true;
+const savedEnv = { ...process.env };
+
+const post = (body: unknown, user?: string) =>
+  new Request("http://localhost/x", { method: "POST", body: JSON.stringify(body), headers: user ? { Authorization: `Bearer ${user}` } : {} });
+const student = async (phone: string) => (await db.query<{ id: string }>("select id from students where phone = $1", [phone])).rows[0].id;
+
+beforeAll(async () => {
+  db = new PGlite();
+  await db.exec(`create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
+    create schema auth; create table auth.users (id uuid primary key default gen_random_uuid(), phone text unique, email text unique);
+    create function auth.uid() returns uuid language sql stable as $$ select null::uuid $$;`);
+  const dir = join(root, "supabase/migrations");
+  for (const f of readdirSync(dir).filter((x) => x.endsWith(".sql")).sort()) await db.exec(readFileSync(join(dir, f), "utf8"));
+  await db.exec(`insert into auth.users (id, phone) values ('${HEAD}', '919800000001');
+    insert into hostels (id, name, mess_manager_id) values ('${HOSTEL}', 'Test House', '${HEAD}');
+    insert into admins (name, phone, hostel_id, auth_user_id) values ('Old Head', '919800000001', '${HOSTEL}', '${HEAD}');
+    insert into students (name, phone, hostel_id) values ('Asha', '919800000003', '${HOSTEL}');`);
+
+  api = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", async () => {
+      const send = (status: number, body: unknown) => res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+      const path = (req.url ?? "").split("?")[0];
+      const body = raw ? JSON.parse(raw) : {};
+      if (path === "/auth/v1/user") return send(200, { id: req.headers.authorization?.slice(7), aud: "authenticated" });
+      if (path.startsWith("/rest/v1/rpc/")) {
+        const names = Object.keys(body);
+        const r = await db.query<{ r: unknown }>(`select public.${path.slice(13)}(${names.map((n, i) => `${n} => $${i + 1}`).join(", ")}) as r`, names.map((n) => body[n]));
+        return send(200, r.rows[0].r);
+      }
+      if (path === "/auth/v1/admin/users") {
+        const r = await db.query<{ id: string }>("insert into auth.users (phone, email) values ($1, $2) returning id", [body.phone, body.email ?? null]);
+        return send(200, { id: r.rows[0].id });
+      }
+      if (path.startsWith("/auth/v1/admin/users/")) {
+        await db.query("update auth.users set email = $1 where id = $2", [body.email, path.split("/").pop()]);
+        return send(200, { id: path.split("/").pop() });
+      }
+      if (path === "/auth/v1/admin/generate_link" && linksWork) {
+        ticketFor = body.email;
+        return send(200, { id: "x", email: body.email, action_link: "x", email_otp: "x", hashed_token: "the-ticket", redirect_to: "", verification_type: "magiclink" });
+      }
+      send(500, { message: "no" });
+    });
+  });
+  await new Promise<void>((r) => api.listen(0, "127.0.0.1", r));
+  sql = new PGLiteSocketServer({ db, port: 0, host: "127.0.0.1" });
+  await sql.start();
+  process.env.NEXT_PUBLIC_SUPABASE_URL = `http://127.0.0.1:${(api.address() as AddressInfo).port}`;
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "test-publishable";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "test-secret";
+  process.env.SUPABASE_DB_URL = `postgresql://postgres:postgres@127.0.0.1:${Number(sql.getServerConn().split(":").pop())}/postgres`;
+  process.env.SUPABASE_DB_PASSWORD = "";
+}, 60_000);
+
+afterAll(async () => {
+  process.env = savedEnv;
+  await sql?.stop();
+  await new Promise((r) => api?.close(r));
+  await db?.close();
+});
+
+describe("small parts", () => {
+  it("codes are 6 digits, phone numbers are understood, and the hash depends on everything", () => {
+    for (let i = 0; i < 50; i++) expect(newLoginCode()).toMatch(/^\d{6}$/);
+    for (const t of ["98000 00003", "+91 98000-00003", "919800000003", "09800000003"]) expect(normalPhone(t)).toBe("919800000003");
+    for (const t of ["", "12345", "5800000003", "98000000031", null]) expect(normalPhone(t)).toBeNull();
+    expect(new Set([hashLoginCode("91a", "1", "k"), hashLoginCode("91b", "1", "k"), hashLoginCode("91a", "2", "k"), hashLoginCode("91a", "1", "j")]).size).toBe(4);
+  });
+});
+
+describe("a code from the mess office", () => {
+  it("logs a real new number in, once, and is never stored readable", async () => {
+    const made = await makeCode(post({ kind: "student", personId: await student("919800000003") }, HEAD));
+    expect(made.status).toBe(200);
+    const { code } = await made.json();
+    expect(code).toMatch(/^\d{6}$/);
+    expect(JSON.stringify((await db.query("select * from login_codes")).rows)).not.toContain(`"${code}"`);
+
+    const wrong = code === "000000" ? "111111" : "000000";
+    expect((await useCode(post({ phone: "9800000003", code: wrong }))).status).toBe(403);
+    const ok = await useCode(post({ phone: "98000 00003", code }));
+    expect(await ok.json()).toEqual({ ok: true, ticket: "the-ticket" });
+    expect(ticketFor).toBe("919800000003@phone.pashmina.invalid");
+    expect((await useCode(post({ phone: "9800000003", code }))).status).toBe(403);
+  });
+
+  it("gives the same answer for a wrong code and an unknown number", async () => {
+    const a = await useCode(post({ phone: "9800000003", code: "123456" }));
+    const b = await useCode(post({ phone: "9811111111", code: "123456" }));
+    expect([a.status, await a.json()]).toEqual([b.status, await b.json()]);
+    expect((await useCode(post({ phone: "9800000003", code: "12" }))).status).toBe(400);
+  });
+
+  it("needs an admin's login, and says so when the ticket can't be made", async () => {
+    const asha = await student("919800000003");
+    expect((await makeCode(post({ kind: "student", personId: asha }))).status).toBe(401);
+    expect((await makeCode(post({ kind: "student", personId: asha }, "20000000-0000-4000-8000-000000000009"))).status).toBe(403);
+    expect((await makeCode(post({ kind: "student", personId: "' or 1=1" }, HEAD))).status).toBe(400);
+    const { code } = await (await makeCode(post({ kind: "student", personId: asha }, HEAD))).json();
+    linksWork = false;
+    const r = await useCode(post({ phone: "9800000003", code }));
+    linksWork = true;
+    expect(r.status).toBe(503);
+    expect((await r.json()).message).toContain("ask the mess office for a new code");
+  });
+});
+
+describe("npm run head-admin", () => {
+  const command = async (...args: string[]) => {
+    try {
+      const { stdout, stderr } = await promisify(execFile)(process.execPath, [join(root, "scripts/head-admin.mjs"), ...args], { cwd: root, env: process.env, timeout: 60_000 });
+      return { ok: true, out: stdout + stderr };
+    } catch (e) {
+      const err = e as { stdout?: string; stderr?: string };
+      return { ok: false, out: (err.stdout ?? "") + (err.stderr ?? "") };
+    }
+  };
+
+  it("hands the mess to a new number, pauses the old head, and prints a working code", async () => {
+    const r = await command("98000", "00070");
+    expect(r.ok, r.out).toBe(true);
+    const code = /Login code: (\d{6})/.exec(r.out)![1];
+    const now = (await db.query<{ phone: string }>("select u.phone from hostels h join auth.users u on u.id = h.mess_manager_id")).rows[0];
+    expect(now.phone).toBe("919800000070");
+    expect((await db.query<{ active: boolean }>("select active from admins where name = 'Old Head'")).rows[0].active).toBe(false);
+    expect((await useCode(post({ phone: "9800000070", code }))).status).toBe(200);
+    const again = await command("9800000070");
+    expect(again.out).toContain("Login code:");
+    expect(again.out).not.toContain("is now the head admin");
+  }, 60_000);
+
+  it("explains a missing or wrong number", async () => {
+    expect((await command()).out).toContain("npm run head-admin -- 98XXXXXXXX");
+    expect((await command("123")).ok).toBe(false);
+  }, 60_000);
+});

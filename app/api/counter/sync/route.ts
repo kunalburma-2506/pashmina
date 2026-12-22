@@ -1,5 +1,5 @@
 // The counter sends the passes it accepted offline.
-// 1. Who is calling? (their login token)  2. Are they a mess manager?
+// 1. Who is calling? (their login token)  2. Are they an admin of the mess?
 // 3. Is every pass really signed by Pashmina?  Only then the database records them,
 // using the server key: browsers can't call record_meal_passes directly.
 // Safe to retry: the same pass from the same counter always gets the same answer.
@@ -7,6 +7,8 @@ import type { SyncResult } from "@/lib/counterStore";
 import { prepareSyncEntries } from "@/lib/server/counterSync";
 import { pemFromEnv } from "@/lib/server/env";
 import { bearerToken, fail, isAuthServiceDown, serviceSupabase, userClientFromRequest } from "@/lib/supabase/server";
+
+const NOT_ADMIN = "This login isn't an admin of the mess. Log in as an admin to send passes.";
 
 export async function POST(req: Request) {
   try {
@@ -31,13 +33,13 @@ export async function POST(req: Request) {
     if (!prepared) return fail(400, "Send between 0 and 200 passes at a time.");
 
     const service = serviceSupabase();
-    const { data: managed, error: managedError } = await service
-      .from("hostels")
-      .select("id")
-      .eq("mess_manager_id", who.user.id)
-      .limit(1);
-    if (managedError) return fail(500, "Couldn't save passes right now. They are kept on this counter and will be sent again.");
-    if (!managed || managed.length === 0) return fail(403, "This login isn't the mess manager. Log in as the manager to send passes.");
+    // The head admin, or any admin who isn't paused.
+    const [head, admin] = await Promise.all([
+      service.from("hostels").select("id").eq("mess_manager_id", who.user.id).limit(1),
+      service.from("admins").select("id").eq("auth_user_id", who.user.id).eq("active", true).limit(1),
+    ]);
+    if (head.error || admin.error) return fail(500, "Couldn't save passes right now. They are kept on this counter and will be sent again.");
+    if (!head.data.length && !admin.data.length) return fail(403, NOT_ADMIN);
 
     let saved: SyncResult[] = [];
     if (prepared.entries.length > 0) {
@@ -47,7 +49,7 @@ export async function POST(req: Request) {
         p_manager_id: who.user.id,
       });
       if (error) {
-        if (error.code === "42501") return fail(403, "This login isn't the mess manager. Log in as the manager to send passes.");
+        if (error.code === "42501") return fail(403, NOT_ADMIN);
         return fail(500, "Couldn't save passes right now. They are kept on this counter and will be sent again.");
       }
       saved = (data ?? []) as SyncResult[];
