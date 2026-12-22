@@ -28,6 +28,7 @@ it is**. The full plan is in [plan.md](plan.md).
 | `lib/razorpay.ts` | Creates orders, checks Razorpay signatures |
 | `supabase/migrations/0001_init.sql` | Tables, table access, **RLS on every table**, booking and money functions |
 | `supabase/migrations/0002_counter.sql` | Counter sync and "plates served" functions |
+| `supabase/migrations/0003_round2_fixes.sql` | Brings the meal-cutoff fix to databases set up before it |
 | `supabase/seed.sql` | A fake hostel with 2,000 fake students and a week of meals |
 | `scripts/db-setup.mjs` | `npm run db:setup`: runs all of the above on your Supabase project |
 | `app/` | Screens: `/login`, `/` (Today), `/loom`, `/pass`, `/wallet`, `/manager`, `/counter` |
@@ -74,6 +75,10 @@ npm test
 6. **Run:** `npm run dev`, then open http://localhost:3000
    - Student: **99990 00001**, code **123456**
    - Mess manager: **90000 00000**, code **654321** (lands on Headcount)
+
+**Changing the database later:** never edit a file in `supabase/migrations` that has
+already run. Add a new one with the next number (`0004_...sql`) and run
+`npm run db:setup` again. It stops with a message if an applied file was edited.
 
 To log in with your own number, add yourself as a student (10 digits are fine, 91
 is added automatically), for example in the Supabase SQL editor:

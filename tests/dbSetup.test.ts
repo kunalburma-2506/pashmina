@@ -107,6 +107,31 @@ describe("npm run db:setup", () => {
     expect(h.rows[0].m).toBe(mine);
   }, 120_000);
 
+  it("brings the meal-cutoff fix to a database that ran an older 0001", async () => {
+    const definition = async () =>
+      (await db.query<{ d: string }>("select pg_get_functiondef('public.ensure_meals(uuid,integer)'::regprocedure) as d")).rows[0].d;
+    // Put the database back to how it was before the fix: no cutoff filter, 0003 not run.
+    await db.exec((await definition()).replace(/^ *where \(\(d::date.*> now\(\)$/m, ""));
+    expect(await definition()).not.toContain("> now()");
+    await db.query("delete from public._pashmina_migrations where name = '0003_round2_fixes.sql'");
+
+    const r = await setup();
+    expect(r.ok, r.out).toBe(true);
+    expect(await definition()).toContain("> now()");
+  }, 120_000);
+
+  it("refuses to continue when a migration that already ran was edited", async () => {
+    const name = "0002_counter.sql";
+    const real = (await db.query<{ c: string }>("select checksum as c from public._pashmina_migrations where name = $1", [name])).rows[0].c;
+    expect(real).toMatch(/^[0-9a-f]{64}$/);
+    await db.query("update public._pashmina_migrations set checksum = 'different' where name = $1", [name]);
+    const r = await setup();
+    await db.query("update public._pashmina_migrations set checksum = $2 where name = $1", [name, real]);
+    expect(r.ok).toBe(false);
+    expect(r.out).toContain("0002_counter.sql was changed after it already ran");
+    expect(r.out).toContain("NEW migration file");
+  }, 120_000);
+
   it("says plainly what to do on a database made by an older Pashmina version", async () => {
     await db.exec("drop schema public cascade; create schema public;");
     await db.exec("create table public.hostels (id uuid primary key, name text)"); // old version's first table, no ensure_meals

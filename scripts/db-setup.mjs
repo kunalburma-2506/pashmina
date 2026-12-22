@@ -7,6 +7,7 @@
 //      manager of the fake hostel.
 // Needs in .env.local: SUPABASE_DB_URL, NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY,
 // and SUPABASE_DB_PASSWORD when SUPABASE_DB_URL still shows [YOUR-PASSWORD].
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
@@ -83,10 +84,24 @@ async function main() {
   // 1. Migrations, each only once.
   await client.query("create table if not exists public._pashmina_migrations (name text primary key, ran_at timestamptz not null default now())");
   await client.query("alter table public._pashmina_migrations enable row level security"); // not readable by the app
+  // A fingerprint of each file as it was run: an applied migration must never change.
+  await client.query("alter table public._pashmina_migrations add column if not exists checksum text");
   const dir = "supabase/migrations";
   for (const file of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) {
-    const done = await client.query("select 1 from public._pashmina_migrations where name = $1", [file]);
+    const sql = readFileSync(join(dir, file), "utf8");
+    const checksum = createHash("sha256").update(sql.replace(/\r\n/g, "\n")).digest("hex");
+    const done = await client.query("select checksum from public._pashmina_migrations where name = $1", [file]);
     if (done.rowCount) {
+      const recorded = done.rows[0].checksum;
+      if (!recorded) {
+        // ran before fingerprints existed: remember how it looks now
+        await client.query("update public._pashmina_migrations set checksum = $2 where name = $1", [file, checksum]);
+      } else if (recorded !== checksum) {
+        throw new Error(
+          `${file} was changed after it already ran on this database, so the change would never reach it.\n` +
+            "Undo the edit to that file and put the change in a NEW migration file instead (the next number up).",
+        );
+      }
       console.log(`  ✓ ${file} (already done)`);
       continue;
     }
@@ -104,15 +119,14 @@ async function main() {
       }
     }
     if (ALREADY_THERE[file] && (await client.query(ALREADY_THERE[file])).rows[0]?.done) {
-      await client.query("insert into public._pashmina_migrations (name) values ($1)", [file]);
+      await client.query("insert into public._pashmina_migrations (name, checksum) values ($1, $2)", [file, checksum]);
       console.log(`  ✓ ${file} (was already in the database, marked as done)`);
       continue;
     }
-    const sql = readFileSync(join(dir, file), "utf8");
     await client.query("begin");
     try {
       await client.query(sql);
-      await client.query("insert into public._pashmina_migrations (name) values ($1)", [file]);
+      await client.query("insert into public._pashmina_migrations (name, checksum) values ($1, $2)", [file, checksum]);
       await client.query("commit");
       console.log(`  ✓ ${file}`);
     } catch (e) {
