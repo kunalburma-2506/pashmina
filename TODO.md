@@ -17,10 +17,20 @@
 - [ ] After a bigger change, ask Claude: **"review the code"**.
 
 ## Still to do
-- [ ] Round-3 review fixes (say "apply the round-3 fixes"):
+- [x] Round-3 review, first part:
   - new database changes go in a new migration file (so old databases get them)
   - counter: a short server hiccup shouldn't ask to log in again
-  - one test fails if run between 10 pm and midnight
+  - one test failed if run between 10 pm and midnight
+- [ ] Round-3 review, the rest (say "fix the rest of round 3"), most important first:
+  - **Log out with no signal** takes about 26 s; closing the app in that time leaves the
+    login on the phone (matters on a shared phone)
+  - **Offline copy after an update:** an old version can save a newer page without its
+    code files, so the counter may not open offline while saying "ready for offline"
+  - Today, Loom and Wallet wait about 30 s offline before showing what's saved
+  - A slow save (over 8 s) can say "nothing changed" when it did change
+  - Today, Loom and Pass don't retry by themselves after one failed load
+  - If the first offline save fails, it isn't tried again until a reload
+  - Headcount opened offline has no button to the counter
 - [ ] Try the app on a real phone over **https** (camera, offline Meal Pass).
 - [ ] Razorpay **test** keys in `.env.local` to try top-ups.
 - [ ] A scheduler for `/api/cron/close-meals` (cutoff charges, next week's meals).

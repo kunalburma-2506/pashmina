@@ -103,15 +103,18 @@ beforeAll(async () => {
 }, 60_000);
 
 describe("seed data", () => {
-  it("has 2,000 fake students, the next 6 days of 4 meals, and a menu", async () => {
+  // Tomorrow's breakfast closes at 10 pm tonight, so after 10 pm the seed rightly leaves
+  // it out. It is not counted here, so this test gives the same answer at any hour.
+  it("has 2,000 fake students, the next 6 days of meals, and a menu", async () => {
     await asAdmin();
     expect((await one<{ n: number }>("select count(*)::int as n from students")).n).toBe(2000);
     expect(
       (await one<{ n: number }>(
-        `select count(*)::int as n from meals where hostel_id = '${HOSTEL}' and date between (now() at time zone 'Asia/Kolkata')::date + 1 and (now() at time zone 'Asia/Kolkata')::date + 6`,
+        `select count(*)::int as n from meals where hostel_id = '${HOSTEL}' and date between (now() at time zone 'Asia/Kolkata')::date + 1 and (now() at time zone 'Asia/Kolkata')::date + 6
+           and not (type = 'breakfast' and date = (now() at time zone 'Asia/Kolkata')::date + 1)`,
       )).n,
-    ).toBe(24);
-    expect((await one<{ n: number }>("select count(*)::int as n from menu_items")).n).toBeGreaterThanOrEqual(24);
+    ).toBe(6 * 4 - 1);
+    expect((await one<{ n: number }>("select count(*)::int as n from menu_items")).n).toBeGreaterThanOrEqual(6 * 4 - 1);
   });
 });
 
