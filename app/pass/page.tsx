@@ -30,7 +30,7 @@ export default function PassPage() {
   const { supabase, studentId } = student;
   const today = useIstToday();
   const { meals, loaded, live, offline } = useMeals(student, today, today);
-  const times = useMealTimes(supabase, live);
+  const times = useMealTimes(supabase, !!studentId && !student.offline);
   const [rows, setRows] = useState<PassRow[]>([]);
   const [qr, setQr] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<string | null>(null);

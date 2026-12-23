@@ -30,6 +30,7 @@ export function keepLoadedFilesOffline(onReady?: () => void) {
 
 const RETRY_MS = 30_000;
 const UPDATE_CHECK_MS = 30 * 60_000;
+const FIRST_INSTALL_MS = 4000;
 
 // Installs the offline helper (/sw.js) so the app opens even on bad hostel wifi,
 // and after each page change asks it to keep that page and its code files.
@@ -54,10 +55,12 @@ export default function RegisterServiceWorker() {
         reg.update().catch(() => {});
       }
     };
-    install();
+    // Saving the whole app takes the connection for a while: let this page finish first.
+    const first = setTimeout(install, FIRST_INSTALL_MS);
     const id = setInterval(check, RETRY_MS);
     window.addEventListener("online", check);
     return () => {
+      clearTimeout(first);
       clearInterval(id);
       window.removeEventListener("online", check);
     };

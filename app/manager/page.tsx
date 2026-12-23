@@ -38,31 +38,15 @@ export default function ManagerPage() {
   const refresh = useCallback(async () => {
     if (!supabase || !hostelId || status !== "ok") return;
     const mine = ++latest.current;
-    const { data: meals, error } = await supabase
-      .from("meals")
-      .select("id, date, type, cutoff_at")
-      .eq("hostel_id", hostelId)
-      .gte("date", today)
-      .lte("date", istDate(1))
-      .order("cutoff_at");
-    let bad = !!error;
-    const withCounts = await Promise.all(
-      (meals ?? []).map(async (m) => {
-        const [head, served] = await Promise.all([
-          supabase.rpc("meal_headcount", { p_meal_id: m.id }),
-          supabase.rpc("meal_served_count", { p_meal_id: m.id }),
-        ]);
-        const c = (head.data as { booked: number; skipped: number }[] | null)?.[0];
-        if (head.error || served.error || !c) bad = true;
-        return { ...m, booked: c?.booked ?? 0, skipped: c?.skipped ?? 0, served: Number(served.data ?? 0) } as Row;
-      }),
-    );
+    const { data, error } = await supabase.rpc("day_counts", { p_from: today, p_to: istDate(1) });
     if (mine !== latest.current) return;
+    const counts = data as Row[] | null;
+    const bad = !!error || !counts;
     setFailed(bad);
     // Trouble, or suddenly nothing to see: has the login ended, or been paused?
-    if (bad || withCounts.length === 0) retry();
+    if (bad || counts.length === 0) retry();
     if (bad) return; // keep the numbers we already have
-    setRows(withCounts);
+    setRows(counts);
     setLastUpdate(new Date().toISOString());
   }, [supabase, hostelId, status, today, retry]);
 

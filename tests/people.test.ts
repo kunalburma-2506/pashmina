@@ -534,6 +534,34 @@ describe("menu and serving times", () => {
   });
 });
 
+it("day_counts gives the same numbers as asking meal by meal, only to an admin of the hostel", async () => {
+  await as(HEAD);
+  const range = await row<{ a: string; b: string }>("select current_date::text as a, (current_date + 1)::text as b");
+  const all = await call<{ id: string; date: string; booked: number; skipped: number; served: number }[]>("day_counts", range.a, range.b);
+  await as(null, "admin");
+  const some = (await row<{ id: string }>("select id from meals where hostel_id = $1 and date = $2 limit 1", [HOSTEL, range.b])).id;
+  await db.query("insert into bookings (student_id, meal_id, status) select id, $1, 'skipped' from students where hostel_id = $2 order by phone limit 7 on conflict (student_id, meal_id) do update set status = 'skipped'", [some, HOSTEL]);
+  await db.query("update students set active = false where id = (select id from students where hostel_id = $1 order by phone limit 1)", [HOSTEL]);
+  const expected = (await db.query<{ id: string }>("select id from meals where hostel_id = $1 and date between $2 and $3 order by cutoff_at, id", [HOSTEL, range.a, range.b])).rows.map((m) => m.id);
+  await as(STAFF);
+  const now = await call<typeof all>("day_counts", range.a, range.b);
+  expect(now.map((m) => m.id)).toEqual(expected);
+  expect(now.length).toBeGreaterThan(0);
+  for (const m of now) {
+    expect(await row("select booked, skipped from meal_headcount($1)", [m.id])).toEqual({ booked: m.booked, skipped: m.skipped });
+    expect(await call("meal_served_count", m.id)).toBe(m.served);
+  }
+  expect(now.find((m) => m.id === some)!.skipped).toBeGreaterThan(0);
+  await expect(call("day_counts", range.a, "2099-01-01")).rejects.toThrow(/a month/);
+  await as(ASHA);
+  await expect(call("day_counts", range.a, range.b)).rejects.toThrow(/not allowed/);
+  await as(OTHER_HEAD);
+  expect((await call<typeof all>("day_counts", range.a, range.b)).some((m) => expected.includes(m.id))).toBe(false);
+  await as(null, "admin");
+  await db.query("update students set active = true where hostel_id = $1 and not active", [HOSTEL]);
+  await db.query("delete from bookings where meal_id = $1", [some]);
+});
+
 it("test money: new students start with it, it shows in the wallet, and off means nothing", async () => {
   await as(null, "admin");
   await db.query("update hostels set starting_paise = 100000 where id = $1", [HOSTEL]);

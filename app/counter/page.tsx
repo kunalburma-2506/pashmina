@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { isAuthRetryableFetchError, type SupabaseClient } from "@supabase/supabase-js";
+import { isAuthRetryableFetchError } from "@supabase/auth-js";
+import type { SupabaseClient } from "@/lib/supabase/browser";
 import Icon from "@/components/Icon";
 import QrScanner from "@/components/QrScanner";
 import { keepLoadedFilesOffline } from "@/components/RegisterServiceWorker";

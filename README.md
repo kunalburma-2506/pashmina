@@ -88,7 +88,7 @@ npm test
    - Admin: **90000 00000**, code **654321**
 
 **Changing the database later:** never edit a file in `supabase/migrations` that has
-already run. Add a new one with the next number (`0007_...sql`) and run
+already run. Add a new one with the next number (`0008_...sql`) and run
 `npm run db:setup` again. It stops with a message if an applied file was edited.
 
 ## Real people and login codes

@@ -1,11 +1,11 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { isAuthRetryableFetchError } from "@supabase/supabase-js";
+import { isAuthRetryableFetchError } from "@supabase/auth-js";
 import DayWeave from "@/components/DayWeave";
 import Icon from "@/components/Icon";
 import type { MealWithStatus } from "@/components/meals";
-import { clearPersonalData, loadIdentity, saveIdentity } from "@/components/session";
+import { clearPersonalData, loadIdentity, whoAmI } from "@/components/session";
 import { useNow } from "@/components/useNow";
 import { browserSupabase } from "@/lib/supabase/browser";
 import { skyNow } from "@/lib/serving";
@@ -47,6 +47,10 @@ export default function LoginPage() {
     if (PAGES.admin.includes(next)) setSide("admin");
   }, []);
   useEffect(() => field.current?.focus(), [side, step]);
+  // While they type the code, fetch the page they'll see next, so it opens straight after.
+  useEffect(() => {
+    if (side && step === "code") router.prefetch(nextPage(side));
+  }, [router, side, step]);
 
   function phoneOk(): boolean {
     if (/^[6-9]\d{9}$/.test(digits)) return true;
@@ -94,15 +98,13 @@ export default function LoginPage() {
     const userId = s.session?.user.id;
     const previous = loadIdentity();
     if (userId && previous && previous.userId !== userId) clearPersonalData(); // a different person used this phone
-    const { data, error } = await supabase.rpc("whoami");
-    if (error || !data) {
+    const who = userId ? await whoAmI(supabase, userId, true) : null;
+    if (!who) {
       setStep("check");
       setMessage({ text: "You're logged in, but we couldn't reach the hostel list. Please try again.", bad: true });
       return;
     }
-    const who = data as { student_id: string | null; active?: boolean | null; manager: boolean };
-    if (userId) saveIdentity({ userId, studentId: who.student_id, manager: who.manager, active: who.active ?? undefined });
-    const allowed = { student: !!who.student_id, admin: who.manager };
+    const allowed = { student: !!who.studentId, admin: who.manager };
     if (allowed[chosen]) {
       router.replace(nextPage(chosen));
     } else if (allowed.student || allowed.admin) {

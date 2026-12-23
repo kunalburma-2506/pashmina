@@ -1,15 +1,17 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
+import { preconnect } from "react-dom";
 import Nav from "@/components/Nav";
 import RegisterServiceWorker from "@/components/RegisterServiceWorker";
 import "./globals.css";
 
 // Anek Latin, by the Indian type foundry Ek Type (open licence: app/fonts/OFL.txt). Kept in
 // the project, so building needs no internet and the offline copy has it too.
+// Cut down to the letters, weights (400-700) and widths (100-125%) the app uses.
 const anek = localFont({
   src: "./fonts/anek-latin.woff2",
-  weight: "100 800",
-  declarations: [{ prop: "font-stretch", value: "75% 125%" }],
+  weight: "400 700",
+  declarations: [{ prop: "font-stretch", value: "100% 125%" }],
   variable: "--font-anek",
   display: "swap",
 });
@@ -33,6 +35,9 @@ export const viewport: Viewport = {
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
+  // Start the connection to the database while the page is still loading.
+  const database = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  if (database) preconnect(new URL(database).origin, { crossOrigin: "anonymous" });
   return (
     <html lang="en" className={anek.variable}>
       <body>

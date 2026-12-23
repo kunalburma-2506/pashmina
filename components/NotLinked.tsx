@@ -1,5 +1,5 @@
 "use client";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/supabase/browser";
 import { LogoutButton } from "./Shell";
 
 export default function NotLinked({ supabase }: { supabase: SupabaseClient | null }) {

@@ -1,9 +1,9 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { isAuthRetryableFetchError, type SupabaseClient } from "@supabase/supabase-js";
-import { browserSupabase } from "@/lib/supabase/browser";
-import { clearPersonalData, loadIdentity, saveIdentity } from "./session";
+import { isAuthRetryableFetchError } from "@supabase/auth-js";
+import { browserSupabase, type SupabaseClient } from "@/lib/supabase/browser";
+import { clearPersonalData, loadIdentity, sameIdentity, whoAmI, type Identity } from "./session";
 
 export interface AdminState {
   supabase: SupabaseClient | null;
@@ -50,18 +50,23 @@ export function useAdmin(): AdminState {
         const userId = data.session.user.id;
         const before = loadIdentity();
         if (before && before.userId !== userId) clearPersonalData(); // someone else used this phone
-        const { data: who, error: whoError } = await supabase.rpc("whoami");
+        const show = (who: Identity) =>
+          setState({
+            supabase,
+            status: who.manager ? "ok" : "not-admin",
+            hostel: who.hostel ?? null,
+            head: !!who.head,
+            alsoStudent: !!who.studentId,
+            problem: null,
+          });
+        // An admin this phone knows: load the page now, while the server confirms it. The
+        // database checks every request itself, so someone who was removed sees nothing.
+        const known = attempt === 0 && navigator.onLine && before?.userId === userId && before.manager && before.hostel ? before : null;
+        if (known) show(known);
+        const who = await whoAmI(supabase, userId, attempt > 0);
         if (cancelled) return;
-        if (whoError || !who) return offline();
-        saveIdentity({ userId, studentId: who.student_id, manager: who.manager, active: who.active ?? undefined });
-        setState({
-          supabase,
-          status: who.manager ? "ok" : "not-admin",
-          hostel: who.hostel ?? null,
-          head: !!who.head,
-          alsoStudent: !!who.student_id,
-          problem: null,
-        });
+        if (!who) return offline();
+        if (!known || !sameIdentity(known, who)) show(who);
       } catch {
         offline();
       }

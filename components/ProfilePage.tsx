@@ -2,7 +2,7 @@
 // My own details, for students (/me) and admins (/account): see them, change them, log out.
 import { useState } from "react";
 import Link from "next/link";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/supabase/browser";
 import Icon, { type IconName } from "./Icon";
 import { saveProblem } from "./session";
 import Sheet from "./Sheet";

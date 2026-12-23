@@ -1,7 +1,7 @@
 "use client";
 // Meal Passes saved on the phone (per student), and fetching them in the background
 // while online, so the pass is already there when the student reaches the counter.
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/supabase/browser";
 import { apiFetch } from "./session";
 
 export interface SavedPass {
@@ -82,12 +82,7 @@ export async function prefetchPasses(
   studentId: string,
   meals: { id: string; type: string; date: string; status: string }[],
 ) {
-  for (const meal of meals) {
-    if (meal.status === "skipped" || savedPass(studentId, meal.id)) continue;
-    try {
-      await fetchPass(supabase, studentId, meal);
-    } catch {
-      return; // offline or logged out: try another time
-    }
-  }
+  const missing = meals.filter((m) => m.status !== "skipped" && !savedPass(studentId, m.id));
+  // All at once: at most a day or two of meals. Offline or logged out: try another time.
+  await Promise.allSettled(missing.map((meal) => fetchPass(supabase, studentId, meal)));
 }

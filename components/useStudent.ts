@@ -1,9 +1,9 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { isAuthRetryableFetchError, type SupabaseClient } from "@supabase/supabase-js";
-import { browserSupabase } from "@/lib/supabase/browser";
-import { clearPersonalData, loadIdentity, saveIdentity } from "./session";
+import { isAuthRetryableFetchError } from "@supabase/auth-js";
+import { browserSupabase, type SupabaseClient } from "@/lib/supabase/browser";
+import { clearPersonalData, loadIdentity, sameIdentity, whoAmI } from "./session";
 
 export interface StudentState {
   supabase: SupabaseClient | null;
@@ -102,19 +102,24 @@ export function useStudent(): StudentState {
 
       if (cached && cached.userId !== session.user.id) clearPersonalData(); // someone else used this phone
 
-      const { data, error } = await supabase.rpc("whoami");
-      if (error || !data) {
+      // This phone already knows this student: let the page load its meals now, while the
+      // server confirms who it is. (The database checks each of those requests itself.)
+      const known = attempt === 0 && navigator.onLine && cached?.userId === session.user.id && cached.studentId ? cached : null;
+      if (known) set({ supabase, studentId: known.studentId, ready: true, offline: false, problem: null }, true);
+
+      const who = await whoAmI(supabase, session.user.id, attempt > 0).catch(() => null);
+      if (cancelled) return;
+      if (!who) {
         if (cached?.userId === session.user.id) goOffline("Can't reach the server right now.");
         else set({ supabase, studentId: null, ready: true, offline: !navigator.onLine, problem: "Can't reach the server right now." });
         return;
       }
-      const who = data as { student_id: string | null; active?: boolean | null; manager: boolean };
-      saveIdentity({ userId: session.user.id, studentId: who.student_id, manager: who.manager, active: who.active ?? undefined });
-      if (!who.student_id && who.manager) {
+      if (known && sameIdentity(known, who)) return; // already on screen
+      if (!who.studentId && who.manager) {
         router.replace("/manager");
         return;
       }
-      set({ supabase, studentId: who.student_id, ready: true, offline: false, problem: null }, true);
+      set({ supabase, studentId: who.studentId, ready: true, offline: false, problem: null }, true);
     })();
     return () => {
       cancelled = true;

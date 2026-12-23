@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/supabase/browser";
 import { adminGate, OfflineNote } from "@/components/AdminGate";
 import Icon from "@/components/Icon";
 import { apiFetch, NeedsLogin, saveProblem } from "@/components/session";

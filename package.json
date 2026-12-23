@@ -18,6 +18,8 @@
   },
   "dependencies": {
     "@noble/ed25519": "^3.3.0",
+    "@supabase/auth-js": "^2.121.0",
+    "@supabase/postgrest-js": "^2.121.0",
     "@supabase/supabase-js": "^2.120.1",
     "jsqr": "^1.4.0",
     "next": "^16.5.3",

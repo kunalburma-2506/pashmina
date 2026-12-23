@@ -28,7 +28,7 @@ export default function HomePage() {
   const { meals, loaded, live, offline } = list;
   const [toast, say] = useToast();
   const { pending, choose } = useBooking(student, list, say);
-  const times = useMealTimes(supabase, live);
+  const times = useMealTimes(supabase, !!studentId && !student.offline);
   const { profile } = useProfile(supabase, !!studentId && !startedOffline);
   const now = useNow();
   const [plates, setPlates] = useState<number | null>(null);

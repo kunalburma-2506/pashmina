@@ -1,5 +1,5 @@
 "use client";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/supabase/browser";
 import type { BookingStatus } from "@/lib/rules/booking";
 
 export interface MealRow {
@@ -62,19 +62,18 @@ export async function loadMeals(
   try {
     const { data: meals, error } = await supabase
       .from("meals")
-      .select("id, date, type, cutoff_at, price_paise, closed, menu_items(name, diet_tag, position)")
+      .select("id, date, type, cutoff_at, price_paise, closed, menu_items(name, diet_tag, position), bookings(status)")
       .gte("date", from)
       .lte("date", to)
       .order("cutoff_at");
     if (error) throw error;
-    const ids = (meals ?? []).map((m) => m.id);
-    const { data: bookings, error: bErr } = ids.length
-      ? await supabase.from("bookings").select("meal_id, status").in("meal_id", ids)
-      : { data: [], error: null };
-    if (bErr) throw bErr;
-    const statusOf = new Map((bookings ?? []).map((b) => [b.meal_id as string, b.status as BookingStatus]));
+    // The database only ever gives a student their OWN booking, so there is at most one.
     // Booking rule 1: no row means booked.
-    const result = ((meals ?? []) as (MealRow & { menu_items: { position: number }[] })[]).map((m) => ({ ...m, menu_items: [...m.menu_items].sort((a, b) => a.position - b.position), status: statusOf.get(m.id) ?? "booked" }));
+    const result = ((meals ?? []) as (MealRow & { menu_items: { position: number }[]; bookings: { status: BookingStatus }[] })[]).map(({ bookings, ...m }) => ({
+      ...m,
+      menu_items: [...m.menu_items].sort((a, b) => a.position - b.position),
+      status: bookings[0]?.status ?? ("booked" as BookingStatus),
+    }));
     // Save: replace this date range, keep other dates, forget anything before yesterday.
     const map = readCache(studentId);
     const yesterday = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date(Date.now() - 86_400_000));

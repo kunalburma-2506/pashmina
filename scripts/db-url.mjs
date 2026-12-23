@@ -1,4 +1,5 @@
-// Shared by the scripts that talk to the database directly (db-setup, db-schedule).
+// Shared by the scripts that talk to the database directly (db-setup, db-schedule, head-admin, test-money).
+import { readFileSync } from "node:fs";
 
 /**
  * The connection string. If the password is given on its own line
@@ -20,10 +21,18 @@ export function buildDbUrl() {
 export const PASSWORD_MISSING =
   "SUPABASE_DB_URL still shows [YOUR-PASSWORD]: put your database password on the SUPABASE_DB_PASSWORD line in .env.local.";
 
+// Supabase's own root certificate, as published in its docs (Database > SSL configuration).
+// With it the scripts check that the server really is Supabase, before sending the password.
+const ROOT_CA = new URL("./supabase-root-ca.crt", import.meta.url);
+
 /** Settings for pg.Client. Supabase needs SSL; a local test database does not. */
 export function clientOptions(dbUrl) {
   const isLocal = /@(localhost|127\.0\.0\.1)[:/]/.test(dbUrl);
-  return { connectionString: dbUrl, ssl: isLocal ? false : { rejectUnauthorized: false } };
+  if (isLocal) return { connectionString: dbUrl, ssl: false };
+  // An "sslmode=..." in the address would quietly win over the check below.
+  const u = new URL(dbUrl);
+  for (const key of [...u.searchParams.keys()]) if (key.startsWith("ssl") || key === "uselibpqcompat") u.searchParams.delete(key);
+  return { connectionString: u.toString(), ssl: { ca: readFileSync(ROOT_CA, "utf8"), rejectUnauthorized: true } };
 }
 
 /** A plain-words hint for the usual connection mistakes (or null). */
@@ -32,6 +41,12 @@ export function connectionHint(e) {
     return (
       "Hint: use the 'Session pooler' connection string (Supabase > Connect), not 'Direct connection'.\n" +
       "The direct one needs IPv6, which most home and hostel networks don't have."
+    );
+  }
+  if (/certificate|self.signed|altname/i.test(`${e.code} ${e.message}`)) {
+    return (
+      "Stopped before sending the password: this server couldn't prove that it is Supabase.\n" +
+      "Hint: check the address in SUPABASE_DB_URL, and try again on another network (not public wifi)."
     );
   }
   if (/password authentication failed/i.test(e.message)) {

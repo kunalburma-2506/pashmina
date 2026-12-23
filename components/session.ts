@@ -1,7 +1,8 @@
 "use client";
 // Who is logged in on this phone, remembered so the app still works offline,
 // plus helpers for calling our server with a FRESH login token.
-import { isAuthRetryableFetchError, type SupabaseClient } from "@supabase/supabase-js";
+import { isAuthRetryableFetchError } from "@supabase/auth-js";
+import type { SupabaseClient } from "@/lib/supabase/browser";
 
 const IDENTITY_KEY = "pashmina-identity";
 
@@ -11,6 +12,9 @@ export interface Identity {
   manager: boolean;
   /** false = the mess office has paused this student */
   active?: boolean;
+  /** only for admins */
+  head?: boolean;
+  hostel?: { id: string; name: string } | null;
 }
 
 export function loadIdentity(): Identity | null {
@@ -30,12 +34,62 @@ export function saveIdentity(identity: Identity) {
   }
 }
 
+/** The server's answer to "who am I?" */
+interface Who {
+  student_id: string | null;
+  active?: boolean | null;
+  manager: boolean;
+  head?: boolean;
+  hostel?: { id: string; name: string } | null;
+}
+
+const ANSWER_GOOD_MS = 60_000;
+let lastAnswer: { userId: string; identity: Identity; at: number } | null = null;
+
+/**
+ * Ask the server who is logged in, and remember it on this phone. null = no answer.
+ * Every page asks this first, so an answer from the last minute is used again instead of
+ * making each tab wait. That only decides what the screen shows: the database checks every
+ * request itself. `again` = really ask (after a problem, or when the person taps Try again).
+ */
+export async function whoAmI(supabase: SupabaseClient, userId: string, again = false): Promise<Identity | null> {
+  if (!again && lastAnswer?.userId === userId && Date.now() - lastAnswer.at < ANSWER_GOOD_MS) return lastAnswer.identity;
+  const { data, error } = await supabase.rpc("whoami");
+  if (error || !data) return null;
+  const who = data as Who;
+  const identity: Identity = {
+    userId,
+    studentId: who.student_id,
+    manager: who.manager,
+    active: who.active ?? undefined,
+    head: !!who.head,
+    hostel: who.hostel ?? null,
+  };
+  saveIdentity(identity);
+  lastAnswer = { userId, identity, at: Date.now() };
+  return identity;
+}
+
+/** Does it change anything on screen? */
+export function sameIdentity(a: Identity, b: Identity): boolean {
+  return (
+    a.userId === b.userId &&
+    a.studentId === b.studentId &&
+    a.manager === b.manager &&
+    (a.active === false) === (b.active === false) &&
+    !!a.head === !!b.head &&
+    a.hostel?.id === b.hostel?.id &&
+    a.hostel?.name === b.hostel?.name
+  );
+}
+
 /**
  * Forget everything this phone saved for a person (menu, passes, wallet view).
  * The counter's own memory ("pashmina-counter-...") is kept: it may hold passes
  * that still need to be sent.
  */
 export function clearPersonalData() {
+  lastAnswer = null;
   try {
     for (const key of Object.keys(localStorage)) {
       if (key.startsWith("pashmina-") && !key.startsWith("pashmina-counter-")) localStorage.removeItem(key);

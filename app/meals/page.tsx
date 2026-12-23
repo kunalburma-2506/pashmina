@@ -31,7 +31,7 @@ export default function MealsPage() {
   const { meals, loaded, live, offline } = list;
   const [toast, say] = useToast();
   const { pending, choose } = useBooking(student, list, say);
-  const times = useMealTimes(supabase, live);
+  const times = useMealTimes(supabase, !!studentId && !student.offline);
   const [pass, setPass] = useState<MealWithStatus | null>(null);
 
   useEffect(() => {

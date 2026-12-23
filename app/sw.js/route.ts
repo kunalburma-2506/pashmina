@@ -1,6 +1,8 @@
 // The service worker ("offline helper"), served at /sw.js. It is generated per build
 // so its cache name changes on every deploy and phones refresh their saved copies.
-//   Pages: network first, but after 3 s on bad wifi the saved copy is shown.
+//   Pages: the saved copy straight away, no waiting for the network. A page holds no personal
+//   data and never changes within one app version (the meals and money are loaded by the page
+//   itself). A new version is fetched in the background and opens the next time.
 //   Code files (/_next/static): saved copy first (their names change every build).
 //   API calls and Supabase are never cached (money and bookings must be live).
 //   Error pages are never saved as the offline copy, and neither are pages of another
@@ -10,7 +12,6 @@ export const dynamic = "force-static";
 const SCRIPT = String.raw`
 const CACHE = "pashmina-__BUILD__";
 const SHELL = ["/", "/meals", "/loom", "/pass", "/history", "/wallet", "/me", "/login", "/counter", "/manager", "/menu", "/people", "/account", "/manifest.webmanifest", "/icon.svg"];
-const NAV_TIMEOUT_MS = 3000;
 const FETCH_TIMEOUT_MS = 30000;
 const BUILD_TAG = '<meta name="pashmina-build" content="__BUILD__"';
 
@@ -165,21 +166,20 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       caches.open(CACHE).then(async (c) => {
         const saved = await c.match(url.pathname, { ignoreSearch: true });
-        const network = fetch(req).then((res) => {
-          if (okToSave(res)) {
-            savePage(c, url.pathname, res.clone()).catch(() => {}).then(finished);
-            return res;
-          }
+        if (saved) {
           finished();
-          return saved || res; // a server error: prefer the good saved copy
-        });
-        network.catch(finished);
-        if (!saved) {
-          return network.catch(() => new Response(OFFLINE_PAGE, { headers: { "Content-Type": "text/html; charset=utf-8" } }));
+          return saved;
         }
-        // Bad wifi ("lie-fi"): don't wait forever, show the saved copy after 3 s.
-        const timeout = new Promise((resolve) => setTimeout(() => resolve(saved), NAV_TIMEOUT_MS));
-        return Promise.race([network.catch(() => saved), timeout]);
+        return fetch(req)
+          .then((res) => {
+            if (okToSave(res)) savePage(c, url.pathname, res.clone()).catch(() => {}).then(finished);
+            else finished();
+            return res;
+          })
+          .catch(() => {
+            finished();
+            return new Response(OFFLINE_PAGE, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+          });
       }),
     );
   }

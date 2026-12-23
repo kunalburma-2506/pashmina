@@ -3,7 +3,7 @@
 // the phone first, so it works at the counter with no signal.
 import { useEffect, useState } from "react";
 import QRCode from "qrcode";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/supabase/browser";
 import type { MealWithStatus } from "./meals";
 import { fetchPass, savedPass } from "./passes";
 import { loadIdentity, NeedsLogin } from "./session";

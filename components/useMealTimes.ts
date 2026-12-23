@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/supabase/browser";
 import { DEFAULT_TIMES, type MealTime } from "@/lib/serving";
 
 const KEY = "pashmina-times";
