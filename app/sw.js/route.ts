@@ -75,6 +75,9 @@ async function worksOffline(c, path) {
 async function precacheEverything() {
   const c = await caches.open(CACHE);
   for (const page of SHELL) {
+    // Saved by an earlier try that was cut off (app closed, wifi gone): carry on from there,
+    // or a phone with slow wifi and short visits would never finish an update.
+    if (await c.match(page)) continue;
     const res = await fetchToSave(page, { cache: "no-store" });
     if (!isPage(res)) {
       await c.put(page, res);

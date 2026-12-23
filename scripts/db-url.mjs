@@ -1,6 +1,18 @@
 // Shared by the scripts that talk to the database directly (db-setup, db-schedule, head-admin, test-money).
 import { readFileSync } from "node:fs";
 
+/** new URL(), but its error never shows the address: there may be a password in it. */
+function readAddress(address) {
+  try {
+    return new URL(address);
+  } catch {
+    throw new Error(
+      "SUPABASE_DB_URL in .env.local can't be read. Leave [YOUR-PASSWORD] in that address as it is, " +
+        "and put your database password on its own SUPABASE_DB_PASSWORD line.",
+    );
+  }
+}
+
 /**
  * The connection string. If the password is given on its own line
  * (SUPABASE_DB_PASSWORD), it is put into the address here, with special
@@ -13,7 +25,7 @@ export function buildDbUrl() {
   if (!raw) return null;
   const hasPlaceholder = /\[YOUR[-_A-Z]*PASSWORD\]/i.test(raw);
   if (!password) return hasPlaceholder ? "" : raw;
-  const u = new URL(raw.replace(/\[YOUR[-_A-Z]*PASSWORD\]/i, "x"));
+  const u = readAddress(raw.replace(/\[YOUR[-_A-Z]*PASSWORD\]/i, "x"));
   u.password = encodeURIComponent(password);
   return u.toString();
 }
@@ -30,9 +42,13 @@ export function clientOptions(dbUrl) {
   const isLocal = /@(localhost|127\.0\.0\.1)[:/]/.test(dbUrl);
   if (isLocal) return { connectionString: dbUrl, ssl: false };
   // An "sslmode=..." in the address would quietly win over the check below.
-  const u = new URL(dbUrl);
-  for (const key of [...u.searchParams.keys()]) if (key.startsWith("ssl") || key === "uselibpqcompat") u.searchParams.delete(key);
-  return { connectionString: u.toString(), ssl: { ca: readFileSync(ROOT_CA, "utf8"), rejectUnauthorized: true } };
+  let address = dbUrl;
+  if (/[?&](ssl|uselibpqcompat)/i.test(dbUrl)) {
+    const u = readAddress(dbUrl);
+    for (const key of [...u.searchParams.keys()]) if (key.startsWith("ssl") || key === "uselibpqcompat") u.searchParams.delete(key);
+    address = u.toString();
+  }
+  return { connectionString: address, ssl: { ca: readFileSync(ROOT_CA, "utf8"), rejectUnauthorized: true } };
 }
 
 /** A plain-words hint for the usual connection mistakes (or null). */

@@ -44,6 +44,9 @@
       People > the person > Replace the code. "Needs a new code" means an admin who left knows it.
 - [ ] Trying it with friends: new students start with 1000 rupees of **test money** (on since 23 Dec 2026).
       Switch it off before real use: `npm run test-money off`.
+- [x] Faster (24 Dec 2026): saved pages open at once, tabs share one login check, the admin home asks
+      one question instead of 17. A new version now shows from the **second** time a phone opens the app.
+- [ ] New logo: pick one of the three ideas, then change the icons, the login page and the shared-link picture.
 - [ ] Try it on a real iPhone (Safari > Share > Add to Home Screen). Never done yet.
 - [ ] Real SMS codes: needs a paid Twilio account (see README, "Real people and login codes").
 - [x] Top-ups work with Razorpay **test** keys (a pretend payment was added to the wallet).

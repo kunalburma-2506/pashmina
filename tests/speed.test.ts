@@ -3,6 +3,7 @@
 import { X509Certificate } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { inspect } from "node:util";
 import { createContext, runInContext } from "node:vm";
 import { createClient } from "@supabase/supabase-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -150,7 +151,12 @@ describe("the offline helper", () => {
       await Promise.all(waits); // must always end, or the phone keeps the helper awake
       return text;
     };
-    return { saved, open };
+    const install = async () => {
+      let done: Promise<unknown> = Promise.resolve();
+      on.install({ waitUntil: (p: Promise<unknown>) => (done = p) });
+      await done;
+    };
+    return { saved, open, install };
   }
   const page = (text: string, build = "dev") => {
     const r = new Response(`<meta name="pashmina-build" content="${build}"${text}`, { headers: { "Content-Type": "text/html" } });
@@ -179,6 +185,17 @@ describe("the offline helper", () => {
     expect(await h.open("/loom")).toContain("You're offline");
   });
 
+  it("an update that was cut off carries on where it stopped", async () => {
+    const asked: string[] = [];
+    const h = await helper(async (r) => (asked.push(String(r)), page("new")));
+    for (const p of ["/", "/meals", "/loom"]) h.saved.set(p, page("already here"));
+    await h.install();
+    expect(asked).not.toContain("/");
+    expect(asked).not.toContain("/meals");
+    expect(asked).toContain("/pass");
+    expect(h.saved.has("/account")).toBe(true);
+  });
+
   it("never touches our API", async () => {
     const h = await helper(async () => page("x"));
     expect(await h.open("/api/pass")).toBeNull();
@@ -193,6 +210,21 @@ describe("the database scripts check that the server really is Supabase", () => 
     const ca = new X509Certificate(o.ssl.ca);
     expect(ca.subject).toContain("Supabase Root 2021 CA");
     expect(ca.fingerprint256).toBe("80:70:25:AD:50:D4:ED:21:9D:2C:9C:7D:29:9C:00:4F:82:4E:B0:0C:F7:F6:5A:FE:F6:07:D0:7B:72:E6:CA:FA");
+  });
+  it("never shows the password when the address can't be read", () => {
+    for (const address of ["postgresql://u:Fake#Pw1@x.supabase.com:5432/postgres?sslmode=require", "postgresql://u:Fa/ke?Pw1@x.supabase.com:5432/postgres?sslmode=require"]) {
+      let shown = "";
+      try {
+        clientOptions(address);
+      } catch (e) {
+        shown = inspect(e);
+      }
+      expect(shown).toContain("SUPABASE_DB_PASSWORD");
+      expect(shown).not.toMatch(/Pw1/);
+    }
+    // without an ssl setting the address goes on exactly as typed
+    const typed = "postgresql://u:50%zz^=;@x.supabase.com:5432/postgres";
+    expect(clientOptions(typed)).toMatchObject({ connectionString: typed, ssl: { rejectUnauthorized: true } });
   });
   it("a local test database needs none", () => {
     expect(clientOptions("postgresql://postgres@127.0.0.1:5555/x")).toMatchObject({ ssl: false });
