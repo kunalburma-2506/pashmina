@@ -46,8 +46,9 @@ function isPage(res) {
   return (res.headers.get("content-type") || "").includes("text/html");
 }
 
-// The code files a page's HTML asks for.
-const ASSET_RE = /(?:\/_next\/)?static\/(?:chunks|css|media)\/[^"'\\\s)<>]+/g;
+// The code files a page's HTML asks for: in static/chunks/ on a PC, in static/immutable/chunks/
+// on Vercel, so there may be a folder in between.
+const ASSET_RE = /(?:\/_next\/)?static\/(?:[\w-]+\/)*(?:chunks|css|media)\/[^"'\\\s)<>]+/g;
 function assetsIn(html) {
   return [...new Set([...html.matchAll(ASSET_RE)].map((m) => "/_next/" + m[0].replace(/^\/_next\//, "")))];
 }
@@ -66,7 +67,8 @@ async function worksOffline(c, path) {
   const saved = await c.match(path);
   if (!saved) return false;
   const found = await Promise.all(assetsIn(await saved.text()).map((a) => c.match(a)));
-  return found.every(Boolean);
+  // Every page has code files. None found means we looked wrong, so promise nothing.
+  return found.length > 0 && found.every(Boolean);
 }
 
 // Save every page AND all the code files it needs. If anything fails, the install

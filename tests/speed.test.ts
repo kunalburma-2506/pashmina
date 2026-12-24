@@ -156,7 +156,9 @@ describe("the offline helper", () => {
       on.install({ waitUntil: (p: Promise<unknown>) => (done = p) });
       await done;
     };
-    return { saved, open, install };
+    const worksOffline = (at: string) =>
+      new Promise<boolean>((resolve) => on.message({ data: { type: "cache-urls", urls: [], path: at, build: "dev" }, ports: [{ postMessage: (m: { ok: boolean }) => resolve(m.ok) }], waitUntil() {} }));
+    return { saved, open, install, worksOffline };
   }
   const page = (text: string, build = "dev") => {
     const r = new Response(`<meta name="pashmina-build" content="${build}"${text}`, { headers: { "Content-Type": "text/html" } });
@@ -194,6 +196,29 @@ describe("the offline helper", () => {
     expect(asked).not.toContain("/meals");
     expect(asked).toContain("/pass");
     expect(h.saved.has("/account")).toBe(true);
+  });
+
+  // On Vercel the code files are in /_next/static/immutable/chunks/, on a PC in /_next/static/chunks/.
+  it.each(["", "immutable/"])("saves the code files of every page, also the ones never opened (static/%s)", async (folder) => {
+    const files = (p: string) => [`/_next/static/${folder}chunks/app${p.replace("/", "-")}.js`, `/_next/static/${folder}chunks/x.css`, `/_next/static/${folder}media/a-s.p.b.woff2`];
+    const h = await helper(async (r) => {
+      const p = String(r);
+      const [js, css, font] = files(p);
+      return page(p.includes("_next") ? "code" : `<link href="${css}"><link href="${font}"><script>push("[\\"${js.replace("/_next/", "")}\\"]")</script>`);
+    });
+    await h.install();
+    for (const p of ["/", "/counter", "/pass"]) {
+      for (const f of files(p)) expect([...h.saved.keys()]).toContain(f);
+      expect(await h.worksOffline(p)).toBe(true);
+    }
+    h.saved.delete(files("/pass")[0]);
+    expect(await h.worksOffline("/pass")).toBe(false);
+  });
+
+  it("never says a page works offline when it can't find that page's code files", async () => {
+    const h = await helper(async () => page("no code files in here"));
+    h.saved.set("/counter", page("no code files in here"));
+    expect(await h.worksOffline("/counter")).toBe(false);
   });
 
   it("never touches our API", async () => {
