@@ -2,18 +2,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Shell, { StatusNote, Toast, useToast } from "@/components/Shell";
 import { studentGate } from "@/components/StudentGate";
+import { lineTime, lineTitle, takesMoney, type MoneyLine } from "@/components/money";
 import { apiFetch, loadIdentity, NeedsLogin } from "@/components/session";
-import { dayInText, dayName, istDate, istTime, useStudent } from "@/components/useStudent";
+import { dayName, istDate, istTime, useStudent } from "@/components/useStudent";
 import { rupees, threadSteps, type TxStatus } from "@/lib/rules/wallet";
 
-interface Tx {
-  id: string;
-  amount_paise: number;
-  kind: "topup" | "meal" | "refund" | "starting";
+interface Tx extends MoneyLine {
   status: TxStatus;
-  created_at: string;
-  /** the meal a charge is for (missing in copies saved by older versions) */
-  meals?: { type: string; date: string } | null;
 }
 
 interface WalletView {
@@ -67,9 +62,6 @@ function asOf(iso: string): string {
   return day === istDate() ? istTime(iso) : `${dayName(day)} ${istTime(iso)}`;
 }
 
-/** "Dinner, Tue, 22 Dec" */
-const mealName = (m: { type: string; date: string }) => `${m.type.charAt(0).toUpperCase()}${m.type.slice(1)}, ${dayInText(m.date)}`;
-
 // Wallet + Ledger Thread: every rupee shows plainly where it is.
 export default function WalletPage() {
   const student = useStudent();
@@ -105,7 +97,7 @@ export default function WalletPage() {
       supabase.from("wallets").select("balance_paise").maybeSingle(),
       supabase
         .from("wallet_transactions")
-        .select("id, amount_paise, kind, status, created_at, meals(type, date)")
+        .select("id, amount_paise, kind, status, created_at, reason, meals(type, date)")
         .order("created_at", { ascending: false })
         .limit(30),
     ]);
@@ -258,10 +250,11 @@ export default function WalletPage() {
             {view.txs.map((t) => (
               <li key={t.id} className={t.status}>
                 <b>
-                  {t.kind === "topup" ? "Top-up" : t.kind === "refund" ? "Refund" : t.kind === "starting" ? "Starting test money" : t.meals ? mealName(t.meals) : "Meal"} {t.kind === "meal" ? "−" : "+"}
+                  {lineTitle(t)} {takesMoney(t) ? "−" : "+"}
                   {rupees(t.amount_paise)}
                 </b>
-                <div className="note">{new Date(t.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}</div>
+                {t.reason && <div>{t.reason}</div>}
+                <div className="note">{lineTime(t)}</div>
                 {t.kind === "topup" && (
                   <div className="steps">
                     {threadSteps(t.status).map((s) => (

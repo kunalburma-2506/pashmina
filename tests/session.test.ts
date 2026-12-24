@@ -106,6 +106,8 @@ describe("how long to wait", () => {
   it("saves and login codes get more time than reads", () => {
     expect(at("/rest/v1/rpc/set_booking")).toBe(SAVE_TIMEOUT_MS);
     expect(at("/rest/v1/rpc/set_bookings_bulk")).toBe(SAVE_TIMEOUT_MS);
+    expect(at("/rest/v1/rpc/refund_meal")).toBe(SAVE_TIMEOUT_MS);
+    expect(at("/rest/v1/rpc/correct_wallet")).toBe(SAVE_TIMEOUT_MS);
     expect(at("/auth/v1/verify")).toBe(SAVE_TIMEOUT_MS);
     expect(at("/auth/v1/otp?redirect_to=x")).toBe(SAVE_TIMEOUT_MS);
     expect(at("/rest/v1/meals?select=id")).toBe(READ_TIMEOUT_MS);

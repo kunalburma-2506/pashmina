@@ -49,6 +49,11 @@
 - [x] Logo (24 Dec 2026): the four-meal bowl, on the app icons, the login page, the opening screen and
       the shared-link picture. All of them are drawn from `public/logo.svg`; if it changes, give the
       picture files new names, or phones may keep showing the old ones.
+- [x] Refunds and corrections (24 Dec 2026): People > the student > Wallet and refunds. Each one needs a
+      reason and is kept for good, with who made it.
+- [ ] Before removing the 2,000 made-up students: `npm run db:setup` puts them back every time it runs.
+      Give it a way to run only the new migrations first.
+- [ ] Later, if wanted: refund one meal for everybody at once, and one list of all changes for the head admin.
 - [ ] Try it on a real iPhone (Safari > Share > Add to Home Screen). Never done yet.
 - [ ] Real SMS codes: needs a paid Twilio account (see README, "Real people and login codes").
 - [x] Top-ups work with Razorpay **test** keys (a pretend payment was added to the wallet).

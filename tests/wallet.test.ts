@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  correctionPaise,
   creditAmount,
   nextStatus,
   recheckAction,
@@ -63,6 +64,11 @@ describe("wallet rules (plan.md section 3)", () => {
     expect(validTopup(500001)).toBe(false);
     expect(validTopup(10000.5)).toBe(false);
     expect(validTopup("10000")).toBe(false);
+  });
+
+  it("reads the amount an admin typed, to the paisa", () => {
+    for (const [typed, paise] of [["70", 7000], ["₹1,250.5", 125050], [" 0.05 ", 5], ["19.99", 1999], ["5000", 500000]] as const) expect(correctionPaise(typed)).toBe(paise);
+    for (const bad of ["", "0", "0.00", "-70", "70.123", "5000.01", "12e3", "7O", "1.2.3", "."]) expect(correctionPaise(bad)).toBeNull();
   });
 
   it("shows rupees from paise", () => {

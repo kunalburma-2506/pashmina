@@ -19,6 +19,8 @@ interface Past {
   changed_at: string | null;
   scanned_at: string | null;
   price_paise: number | null;
+  /** the mess office gave the price back */
+  refunded?: boolean;
 }
 type Kind = "eaten" | "missed" | "skipped" | "coming";
 const LOOK: Record<Kind, { text: string; tone: string }> = {
@@ -158,7 +160,7 @@ export default function HistoryPage() {
                       <span className="type">{m.type}</span>
                       <span className="sub" style={{ display: "block" }}>
                         {m.scanned_at ? `Scanned at ${istTime(m.scanned_at)}` : k === "skipped" ? skippedAt(m) : k === "missed" ? "Booked, but no scan" : "Still to come"}
-                        {m.price_paise ? `, ${rupees(m.price_paise)}` : k === "skipped" ? ", free" : ""}
+                        {m.price_paise ? `, ${rupees(m.price_paise)}${m.refunded ? " refunded" : ""}` : k === "skipped" ? ", free" : ""}
                       </span>
                     </span>
                     <span className={`chip ${LOOK[k].tone}`}>{LOOK[k].text}</span>

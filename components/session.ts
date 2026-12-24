@@ -113,9 +113,9 @@ async function freshToken(supabase: SupabaseClient): Promise<string | null> {
 export class NeedsLogin extends Error {}
 
 /** Why did a save fail? An ended login must not be blamed on the internet. */
-export async function saveProblem(supabase: SupabaseClient): Promise<string> {
+export async function saveProblem(supabase: SupabaseClient, otherwise = "Couldn't save. Check the internet and try again."): Promise<string> {
   const token = await freshToken(supabase).catch(() => "no answer");
-  return token ? "Couldn't save. Check the internet and try again." : "Your login has ended, so this isn't saved. Open the app in a new tab, log in, then save again here.";
+  return token ? otherwise : "Your login has ended, so this isn't saved. Open the app in a new tab, log in, then save again here.";
 }
 
 /** fetch() to our own /api routes with a fresh token. Throws NeedsLogin if logged out. */

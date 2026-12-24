@@ -88,7 +88,7 @@ npm test
    - Admin: **90000 00000**, code **654321**
 
 **Changing the database later:** never edit a file in `supabase/migrations` that has
-already run. Add a new one with the next number (`0008_...sql`) and run
+already run. Add a new one with the next number (`0009_...sql`) and run
 `npm run db:setup` again. It stops with a message if an applied file was edited.
 
 ## Real people and login codes
@@ -106,6 +106,11 @@ like a password. Run the command again only to replace it. The demo admin is pau
 code of their own (like K7QM-4XPD), shown once: send it to them. It keeps working until you
 tap **Replace the code**, which also logs them out everywhere. Codes are stored scrambled,
 so nobody can look one up later. Only the head admin can add admins or make their codes.
+
+**Refunds and wrong charges:** People > the student > **Wallet and refunds**. Give back the
+price of a meal (once per meal), or add or take money with **Correct the balance**. It always
+needs a reason, which the student sees. Money goes into the Pashmina wallet, not to a bank.
+Staff can't change their own wallet; the head admin can. Nothing is ever deleted.
 
 **Trying it with friends?** `npm run test-money 1000` gives every new student 1,000 rupees of
 test money. Turn it off before real use: `npm run test-money off`.
@@ -139,7 +144,8 @@ Uploads straight from this computer; it does not need GitHub.
 1. `npx vercel login`, then `npx vercel link` (make a new project called pashmina).
 2. `npm run vercel:env` sends the settings the online app needs. The database password
    stays on your computer.
-3. `npx vercel --prod` puts it online. Run this again after every change.
+3. `npx vercel --prod` puts it online. Run this again after every change. If there is a new
+   file in `supabase/migrations`, run `npm run db:setup` **first**: the new app may need it.
 
 The address is public. Do "Real people and login codes" above first, or anyone can log in
 with the demo admin number.

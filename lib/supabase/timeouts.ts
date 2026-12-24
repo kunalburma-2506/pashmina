@@ -5,8 +5,8 @@
 export const READ_TIMEOUT_MS = 8_000;
 export const SAVE_TIMEOUT_MS = 20_000;
 
-/** Database functions that change something when a student taps. */
-const SAVES = ["/rest/v1/rpc/set_booking", "/rest/v1/rpc/set_bookings_bulk", "/auth/v1/otp", "/auth/v1/verify"];
+/** Database functions that change a student's meals or money. */
+const SAVES = ["/rest/v1/rpc/set_booking", "/rest/v1/rpc/set_bookings_bulk", "/rest/v1/rpc/refund_meal", "/rest/v1/rpc/correct_wallet", "/auth/v1/otp", "/auth/v1/verify"];
 
 export function timeoutFor(url: string): number {
   const path = new URL(url).pathname;

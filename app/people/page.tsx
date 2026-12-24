@@ -6,6 +6,7 @@ import Icon from "@/components/Icon";
 import { apiFetch, NeedsLogin, saveProblem } from "@/components/session";
 import Sheet from "@/components/Sheet";
 import Shell, { Toast, useToast } from "@/components/Shell";
+import StudentMoney from "@/components/StudentMoney";
 import { useAdmin } from "@/components/useAdmin";
 import { initials, showPhone } from "@/components/useProfile";
 
@@ -44,6 +45,8 @@ export default function PeoplePage() {
   const [people, setPeople] = useState<Person[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState<Person | "new" | null>(null);
+  const [money, setMoney] = useState(false); // which half of a student's panel shows
+  const [sending, setSending] = useState(false); // a change to their money is on its way
   const [toast, say] = useToast();
   const latest = useRef(0);
 
@@ -77,7 +80,7 @@ export default function PeoplePage() {
     <Shell
       title="People"
       action={
-        <button type="button" style={{ minHeight: 44, padding: "8px 16px" }} disabled={status !== "ok"} onClick={() => setOpen("new")}>
+        <button type="button" style={{ minHeight: 44, padding: "8px 16px" }} disabled={status !== "ok"} onClick={() => { setMoney(false); setOpen("new"); }}>
           <Icon name="plus" size={20} />
           Add
         </button>
@@ -106,7 +109,7 @@ export default function PeoplePage() {
         <ul className="list">
           {people.map((p) => (
             <li key={p.id}>
-              <button type="button" className="item" onClick={() => setOpen(p)}>
+              <button type="button" className="item" onClick={() => { setMoney(false); setOpen(p); }}>
                 <span className="badge" aria-hidden>{initials(p.name)}</span>
                 <span className="grow">
                   {p.name}
@@ -123,8 +126,17 @@ export default function PeoplePage() {
       )}
       {kind === "student" && people?.length === SHOWN && <p className="note">Showing the first {SHOWN}. Search to find someone else.</p>}
       {supabase && (
-        <Sheet open={!!open} title={open === "new" ? `Add ${kind === "student" ? "a student" : "an admin"}` : open ? open.name : ""} onClose={() => setOpen(null)}>
+        <Sheet open={!!open} title={open === "new" ? `Add ${kind === "student" ? "a student" : "an admin"}` : open ? open.name : ""} locked={sending} onClose={() => setOpen(null)}>
+          {open && open !== "new" && kind === "student" && (
+            <div className="pills" role="tablist" aria-label="What to see">
+              <button type="button" role="tab" className="pill" aria-selected={!money} disabled={sending} onClick={() => setMoney(false)}>Details</button>
+              <button type="button" role="tab" className="pill" aria-selected={money} disabled={sending} onClick={() => setMoney(true)}>Wallet and refunds</button>
+            </div>
+          )}
+          {open && open !== "new" && kind === "student" && money && <StudentMoney studentId={open.id} name={open.name} supabase={supabase} onSending={setSending} />}
+          {/* only hidden, so a login code that shows once is still there after a look at the wallet */}
           {open && (
+            <div hidden={money && open !== "new" && kind === "student"}>
             <PersonForm
               key={open === "new" ? "new" : `${open.id}:${open.phone}`}
               kind={kind}
@@ -139,6 +151,7 @@ export default function PeoplePage() {
                 load();
               }}
             />
+            </div>
           )}
         </Sheet>
       )}
@@ -167,6 +180,7 @@ function PersonForm({ kind, person, supabase, onSaved, onCode }: { kind: Kind; p
     setProblem(null);
     const { data, error } = await supabase.rpc("save_person", { p_kind: kind, p_id: person?.id ?? null, p_details: details });
     setBusy(false);
+    if (error?.message === "own student number") return setProblem("This is your own number. Only the head admin can change it here.");
     if (error) return setProblem(await saveProblem(supabase));
     if (!data.ok) return setProblem(WHY[data.reason] ?? "That didn't work.");
     onSaved({ joined: false, active: true, ...person, ...d, ...change, id: data.id, phone: `91${d.phone.replace(/\D/g, "").slice(-10)}` }, !person);

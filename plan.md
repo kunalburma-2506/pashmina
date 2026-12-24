@@ -136,6 +136,12 @@ checks payments in the same request. One slow step blocks everyone.
    *failed — no money taken* only when Razorpay itself says nobody paid (30 minutes
    with no attempt, or a day for an attempt that never completed). If Razorpay can't
    be reached, the top-up stays pending: an outage never turns a payment into "failed".
+6. An admin can give back the price of a charged meal, **once** per student and meal. It goes
+   to the wallet, not to a bank.
+7. An admin can correct a balance by hand (add or take, at most ₹5,000 at a time). Every
+   change needs a reason, which the student sees; admins also see who made it.
+8. Lines are never edited or deleted, so a balance is always the sum of its lines.
+9. Staff can't change their own wallet if they also eat at the mess. The head admin can.
 
 **Decisions for the mess manager** (ask before Phase 1 ends)
 - Cutoff time for each meal (e.g. breakfast 10 pm the night before, lunch 10:30 am…)
@@ -160,7 +166,8 @@ All money is stored in **paise** (whole numbers), never decimals.
 | `bookings` | id, student_id, meal_id, status `booked\|skipped\|consumed`, updated_at, **unique(student_id, meal_id)** — a missing row means booked |
 | `idempotency_keys` | key (primary key), student_id, result, created_at |
 | `wallets` | student_id, balance_paise |
-| `wallet_transactions` | id, student_id, amount_paise, kind `topup\|meal\|refund`, status `pending\|paid\|failed`, gateway_ref, meal_id, created_at, updated_at — unique(gateway_ref), unique(student_id, meal_id) for meal charges |
+| `wallet_transactions` | id, student_id, amount_paise, kind `topup\|meal\|refund\|starting\|credit\|debit`, reason, status `pending\|paid\|failed`, gateway_ref, meal_id, created_at, updated_at — unique(gateway_ref), unique(student_id, meal_id) for meal charges and for refunds |
+| `wallet_changes` | tx_id, request_key (unique), made_by, made_by_name, created_at: who made a refund or correction |
 | `menu_items` | id, meal_id, name, diet_tag |
 | `meal_passes` (counter sync) | meal_id, student_id, used_at, counter_id — unique(meal_id, student_id) |
 
@@ -170,9 +177,11 @@ All money is stored in **paise** (whole numbers), never decimals.
 - Students **cannot write** bookings or wallets directly. They change bookings only
   through database functions that check the cutoff and the hostel.
 - Wallet balance changes only from the server (webhook / re-check / cutoff charge)
-  using the service key, never from the browser.
-- The mess manager reads **headcounts only** (a database function that returns
-  numbers), never phone numbers or wallets.
+  using the service key, or through the database functions for refunds and corrections,
+  which check that an admin of that hostel is asking.
+- Admins see the names, numbers and rooms of their own hostel's students, and one student's
+  wallet at a time when they open it (to refund or correct it). All through database
+  functions that check who is asking, never by reading the tables.
 
 ---
 
