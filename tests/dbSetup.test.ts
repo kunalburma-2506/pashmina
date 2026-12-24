@@ -27,9 +27,9 @@ let sql: PGLiteSocketServer;
 let api: Server;
 let env: NodeJS.ProcessEnv;
 
-async function setup(): Promise<{ ok: boolean; out: string }> {
+async function setup(...args: string[]): Promise<{ ok: boolean; out: string }> {
   try {
-    const { stdout, stderr } = await run(process.execPath, [join(root, "scripts/db-setup.mjs")], { cwd: root, env, timeout: 120_000 });
+    const { stdout, stderr } = await run(process.execPath, [join(root, "scripts/db-setup.mjs"), ...args], { cwd: root, env, timeout: 120_000 });
     return { ok: true, out: stdout + stderr };
   } catch (e) {
     const err = e as { stdout?: string; stderr?: string };
@@ -107,6 +107,14 @@ describe("npm run db:setup", () => {
     expect(h.rows[0].m).toBe(mine);
   }, 120_000);
 
+  it("made-up students that were removed stay away", async () => {
+    await db.query("delete from public.students where phone = '919999000007'");
+    const r = await setup();
+    expect(r.ok, r.out).toBe(true);
+    const s = await db.query<{ n: number }>("select count(*)::int as n from public.students");
+    expect(s.rows[0].n).toBe(1999);
+  }, 120_000);
+
   it("brings the meal-cutoff fix to a database that ran an older 0001", async () => {
     const definition = async () =>
       (await db.query<{ d: string }>("select pg_get_functiondef('public.ensure_meals(uuid,integer)'::regprocedure) as d")).rows[0].d;
@@ -148,6 +156,13 @@ describe("npm run db:setup", () => {
     const r = await setup();
     expect(r.ok, r.out).toBe(true);
     expect(r.out).toContain("2000 students");
+  }, 120_000);
+
+  it("makes only the tables when asked", async () => {
+    await db.exec("drop schema public cascade; create schema public;");
+    const r = await setup("empty");
+    expect(r.ok, r.out).toBe(true);
+    expect((await db.query<{ n: number }>("select count(*)::int as n from public.hostels")).rows[0].n).toBe(0);
   }, 120_000);
 
   it("takes the password on its own line, special characters and all", async () => {

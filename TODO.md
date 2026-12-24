@@ -51,13 +51,19 @@
       picture files new names, or phones may keep showing the old ones.
 - [x] Refunds and corrections (24 Dec 2026): People > the student > Wallet and refunds. Each one needs a
       reason and is kept for good, with who made it.
-- [ ] Before removing the 2,000 made-up students: `npm run db:setup` puts them back every time it runs.
-      Give it a way to run only the new migrations first.
+- [x] `npm run db:setup` no longer brings removed made-up students back (24 Dec 2026).
+- [x] Prices and skip deadlines can be changed in the app: Menu > Prices and skip times (24 Dec 2026).
+- [x] Backups: `npm run db:backup`, and `npm run db:restore` into an empty database (24 Dec 2026).
+- [x] Privacy page `/privacy`, linked on the login page and the student's profile. The college should read it.
+- [ ] Before real use: the real menu, prices and times; test money off; remove the made-up students.
+- [ ] Before full use with 2,000 students: write the backup in pieces. In one piece it gets too big after
+      about 4 months, when Supabase's free plan is full too.
+- [ ] A button for the head admin to remove a person's details for good (now only by hand in Supabase).
 - [x] Android APK made (24 Dec 2026, version 1.0.0). See README, "Android app (APK)".
 - [ ] Try the APK on a real Android phone: opens without a browser bar, camera scan, a test top-up.
 - [ ] During 2027 Google will ask for verified developers for apps installed outside its store, in every
       country. A free "limited distribution" account covers up to 50 phones.
-- [ ] Later, if wanted: refund one meal for everybody at once, and one list of all changes for the head admin.
+- [x] Refund one meal for everybody at once, and one list of all changes, for the head admin (24 Dec 2026).
 - [ ] Try it on a real iPhone (Safari > Share > Add to Home Screen). Never done yet.
 - [ ] Real SMS codes: needs a paid Twilio account (see README, "Real people and login codes").
 - [x] Top-ups work with Razorpay **test** keys (a pretend payment was added to the wallet).

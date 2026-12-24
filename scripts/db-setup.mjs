@@ -1,10 +1,13 @@
 // One-command database setup for a Supabase project (FAKE data only).
-//   npm run db:setup
+//   npm run db:setup          for a new database, and again after every database change
+//   npm run db:setup empty    only the tables (before npm run db:restore)
 // It:
-//   1. runs every file in supabase/migrations once, in order (remembers what ran),
-//   2. loads the fake hostel from supabase/seed.sql (safe to run again),
+//   1. runs every file in supabase/migrations once, in order (remembers what ran).
+//   Then, only in a database without any hostel yet:
+//   2. loads the fake hostel from supabase/seed.sql,
 //   3. creates the demo mess manager login (phone 91 90000 00000) and makes it the
 //      manager of the fake hostel.
+//   So made-up students you removed never come back.
 // Needs in .env.local: SUPABASE_DB_URL, NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY,
 // and SUPABASE_DB_PASSWORD when SUPABASE_DB_URL still shows [YOUR-PASSWORD].
 import { createHash } from "node:crypto";
@@ -50,6 +53,8 @@ const ALREADY_THERE = {
   "0007_day_counts.sql": "select to_regprocedure('public.day_counts(date,date)') is not null as done",
   "0008_refunds.sql": "select to_regprocedure('public.correct_wallet(uuid,bigint,text,uuid)') is not null as done",
   "0009_topup_timer.sql": "select to_regprocedure('public.check_topups()') is not null as done",
+  "0010_meal_prices.sql": "select to_regprocedure('public.set_meal_rules(jsonb)') is not null as done",
+  "0011_money_overview.sql": "select to_regprocedure('public.money_changes(timestamptz)') is not null as done",
 };
 
 async function adminFetch(path, init = {}) {
@@ -125,8 +130,12 @@ async function main() {
     }
   }
 
+  if (process.argv[2] === "empty") return console.log("\nDone. Only the tables, no made-up hostel.");
+  const [{ used, waiting }] = (await client.query("select exists (select 1 from public.hostels) as used, exists (select 1 from public.hostels where id = $1 and mess_manager_id is null) as waiting", [HOSTEL_ID])).rows;
+  if (used && !waiting) return console.log("\nDone. The database is up to date. It already has a hostel, so that and its head admin are left unchanged.");
+
   // 2. Fake hostel (the seed skips rows that already exist).
-  await client.query(readFileSync("supabase/seed.sql", "utf8"));
+  if (!used) await client.query(readFileSync("supabase/seed.sql", "utf8"));
   const counts = await client.query(
     "select (select count(*) from public.students)::int as students, (select count(*) from public.meals)::int as meals",
   );

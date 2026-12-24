@@ -39,6 +39,7 @@ it is**. The full plan is in [plan.md](plan.md).
 | `supabase/migrations/0006_permanent_codes.sql` | Permanent login codes, test money for new students |
 | `supabase/seed.sql` | A fake hostel with 2,000 fake students and a week of meals |
 | `scripts/db-setup.mjs` | `npm run db:setup`: runs all of the above on your Supabase project |
+| `scripts/db-backup.mjs` | `npm run db:backup` and `npm run db:restore`: a private copy of all data on this PC |
 | `scripts/db-schedule.mjs` | `npm run db:schedule`: turns the background job on or off, or shows how it's going |
 | `scripts/head-admin.mjs` | `npm run head-admin <number>`: makes you the head admin and prints a login code |
 | `app/` | Student screens: `/`, `/meals`, `/loom`, `/pass`, `/history`, `/wallet`, `/me`. Admin: `/manager`, `/counter`, `/menu`, `/people`, `/account`. First page: `/login` |
@@ -88,8 +89,9 @@ npm test
    - Admin: **90000 00000**, code **654321**
 
 **Changing the database later:** never edit a file in `supabase/migrations` that has
-already run. Add a new one with the next number (`0010_...sql`) and run
-`npm run db:setup` again. It stops with a message if an applied file was edited.
+already run. Add a new one with the next number (`0012_...sql`) and run
+`npm run db:setup` again. It stops with a message if an applied file was edited. The made-up
+hostel is only added to a database that has none, so what you removed stays away.
 
 ## Real people and login codes
 
@@ -111,6 +113,11 @@ so nobody can look one up later. Only the head admin can add admins or make thei
 price of a meal (once per meal), or add or take money with **Correct the balance**. It always
 needs a reason, which the student sees. Money goes into the Pashmina wallet, not to a bank.
 Staff can't change their own wallet; the head admin can. Nothing is ever deleted.
+The head admin also has Profile > **Refunds and money changes**: every change anyone made, and
+**Refund a meal for everyone**.
+
+**Prices and skip deadlines:** Menu > **Prices and skip times** (head admin only). They count from
+tomorrow. 0 means free: such a meal is never charged.
 
 **Trying it with friends?** `npm run test-money 1000` gives every new student 1,000 rupees of
 test money. Turn it off before real use: `npm run test-money off`.
@@ -124,6 +131,34 @@ tells people to ask the mess office.
 
 **Top-ups** need Razorpay test keys (see Payments). Without them the Wallet says
 top-ups aren't switched on yet; everything else works.
+
+## Backups
+
+Supabase's free plan may not keep backups for you. This saves everything in one file, in the
+folder `Pashmina-Backups` next to this one:
+
+```powershell
+npm run db:backup
+```
+
+Do it before every database change, and once a week in real use. The file holds real names,
+phone numbers and wallets: keep it private and never put it in this project.
+
+**Putting one back** works only into an empty database, so it can never write over anything:
+
+1. If the old project still runs, stop its timers: `npm run db:schedule off` and
+   `npm run db:schedule payments off`.
+2. Make a new Supabase project, put its settings in `.env.local`, and switch on phone login
+   there ("Set it up", step 5, without the test numbers).
+3. `npm run db:setup empty`
+4. `npm run db:restore` and the path of the file.
+5. `npm run head-admin 98XXXXXXXX` with the head admin's number.
+6. `npm run vercel:env`, then `npx vercel --prod`: only now does the online app use the new
+   project. Log in there once to check it.
+7. Everyone needs a new login code (People), because codes only work with the old project's key.
+8. Last, the timers ("The background job"). Meals whose deadline passed since the backup are then
+   charged, also to students who skipped them after it: those skips aren't in the file. Give
+   that money back under Profile > **Refunds and money changes**.
 
 ## Offline features and phones
 
@@ -258,7 +293,7 @@ Pass = p95 under 500 ms, under 1% errors, and no student with two rows for one m
   signals, not statistics.
 - Live counts come from one indexed query. Upstash Redis is in the plan, but only if
   the load test shows it's needed.
-- Meal cutoff times and prices in `ensure_meals` are placeholders until the mess
-  manager decides.
-- Personal data (DPDP Act): keep only name, phone and room, ask consent, allow
-  deletion. Not legal advice; check with the college.
+- The meal prices and skip deadlines a new hostel starts with are placeholders until the head
+  admin sets the real ones.
+- Personal data (DPDP Act): the page `/privacy` says what is kept. Asking consent and removing
+  someone's details on request are still done by hand. Not legal advice; check with the college.
