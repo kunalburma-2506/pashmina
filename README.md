@@ -150,6 +150,17 @@ Uploads straight from this computer; it does not need GitHub.
 The address is public. Do "Real people and login codes" above first, or anyone can log in
 with the demo admin number.
 
+## Android app (APK)
+
+The APK only opens the website full screen, so it never needs a new version when the app
+changes. Made with PWABuilder (pwabuilder.com) as `app.vercel.pashmina_lovat.twa`.
+
+- `public/.well-known/assetlinks.json` tells Android that the app belongs to this website.
+  Without it, or with another signing key, a browser bar shows at the top.
+- The signing key is **not** in this project and must never be: keep it safe, because a newer
+  APK only installs over the old one with the same key.
+- Another web address, name or icon does need a new APK.
+
 ## Counter screen (scanning Meal Passes)
 
 Open **/counter** on the phone or tablet at the mess counter (the admin home has a button

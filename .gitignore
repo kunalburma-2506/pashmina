@@ -15,3 +15,10 @@ load/*.json
 
 # browser test logs
 .playwright-mcp/
+
+# Android app: the signing key must never be public
+*.keystore
+*.jks
+signing-key-info.txt
+*.apk
+*.aab

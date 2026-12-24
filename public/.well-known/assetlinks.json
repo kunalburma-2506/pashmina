@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.vercel.pashmina_lovat.twa",
+      "sha256_cert_fingerprints": [
+        "E4:E9:C6:ED:C6:5F:32:65:61:81:EB:75:93:85:A0:EA:F3:B5:47:91:C8:6D:93:1D:BD:E5:3A:11:CC:0C:00:00"
+      ]
+    }
+  }
+]

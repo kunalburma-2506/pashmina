@@ -53,6 +53,10 @@
       reason and is kept for good, with who made it.
 - [ ] Before removing the 2,000 made-up students: `npm run db:setup` puts them back every time it runs.
       Give it a way to run only the new migrations first.
+- [x] Android APK made (24 Dec 2026, version 1.0.0). See README, "Android app (APK)".
+- [ ] Try the APK on a real Android phone: opens without a browser bar, camera scan, a test top-up.
+- [ ] During 2027 Google will ask for verified developers for apps installed outside its store, in every
+      country. A free "limited distribution" account covers up to 50 phones.
 - [ ] Later, if wanted: refund one meal for everybody at once, and one list of all changes for the head admin.
 - [ ] Try it on a real iPhone (Safari > Share > Add to Home Screen). Never done yet.
 - [ ] Real SMS codes: needs a paid Twilio account (see README, "Real people and login codes").
