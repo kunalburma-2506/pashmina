@@ -37,7 +37,8 @@ export default function PrivacyPage() {
         <p>Only admins need it, to scan passes. The picture is read on their phone and is not saved or sent.</p>
 
         <h2>Changing or removing it</h2>
-        <p>You can change your name, room and food under Profile. To change your number, or to have your details removed, ask the mess office. Everything stays until it is removed.</p>
+        <p>You can change your name, room and food under Profile. To change your number, ask the mess office. They can also remove you for good: your details, meals, wallet and login are then deleted. Until then everything stays.</p>
+        <p>A backup copy can still hold them until the mess office deletes that copy.</p>
 
         <BackButton />
       </div>

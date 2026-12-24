@@ -55,6 +55,7 @@ const ALREADY_THERE = {
   "0009_topup_timer.sql": "select to_regprocedure('public.check_topups()') is not null as done",
   "0010_meal_prices.sql": "select to_regprocedure('public.set_meal_rules(jsonb)') is not null as done",
   "0011_money_overview.sql": "select to_regprocedure('public.money_changes(timestamptz)') is not null as done",
+  "0012_remove_person.sql": "select to_regprocedure('public.remove_person(text,uuid,bigint)') is not null as done",
 };
 
 async function adminFetch(path, init = {}) {

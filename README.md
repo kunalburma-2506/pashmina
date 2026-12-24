@@ -89,7 +89,7 @@ npm test
    - Admin: **90000 00000**, code **654321**
 
 **Changing the database later:** never edit a file in `supabase/migrations` that has
-already run. Add a new one with the next number (`0012_...sql`) and run
+already run. Add a new one with the next number (`0013_...sql`) and run
 `npm run db:setup` again. It stops with a message if an applied file was edited. The made-up
 hostel is only added to a database that has none, so what you removed stays away.
 
@@ -112,9 +112,17 @@ so nobody can look one up later. Only the head admin can add admins or make thei
 **Refunds and wrong charges:** People > the student > **Wallet and refunds**. Give back the
 price of a meal (once per meal), or add or take money with **Correct the balance**. It always
 needs a reason, which the student sees. Money goes into the Pashmina wallet, not to a bank.
-Staff can't change their own wallet; the head admin can. Nothing is ever deleted.
+Staff can't change their own wallet; the head admin can. Nothing is ever deleted, except when
+a person is removed for good.
 The head admin also has Profile > **Refunds and money changes**: every change anyone made, and
 **Refund a meal for everyone**.
+
+**When someone leaves:** People > the person > **Remove for good** (head admin only). It deletes
+their details, meals, wallet history and login. Their lines also leave **Refunds and money
+changes**, and a refund for everyone then counts one person less. Someone who is both a student and
+an admin has to be removed in both lists. Pay back real money that is left first: the wallet
+is gone afterwards. To stop meals and charges only for a while, pause them instead. Old backup
+files still hold them, so delete those too if someone asked to be removed.
 
 **Prices and skip deadlines:** Menu > **Prices and skip times** (head admin only). They count from
 tomorrow. 0 means free: such a meal is never charged.
@@ -295,5 +303,5 @@ Pass = p95 under 500 ms, under 1% errors, and no student with two rows for one m
   the load test shows it's needed.
 - The meal prices and skip deadlines a new hostel starts with are placeholders until the head
   admin sets the real ones.
-- Personal data (DPDP Act): the page `/privacy` says what is kept. Asking consent and removing
-  someone's details on request are still done by hand. Not legal advice; check with the college.
+- Personal data (DPDP Act): the page `/privacy` says what is kept. The head admin can
+  remove someone's details. Asking consent is still done by hand. Not legal advice; check with the college.

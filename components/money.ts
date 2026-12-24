@@ -33,7 +33,7 @@ export function lineTitle(t: MoneyLine): string {
   }
 }
 
-export const lineTime = (t: MoneyLine) => new Date(t.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" });
+export const lineTime = (t: { created_at: string }) => new Date(t.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" });
 
 /** Does this line take money out of the wallet? */
 export const takesMoney = (t: MoneyLine) => t.kind === "meal" || t.kind === "debit";

@@ -96,6 +96,7 @@ export function useStudent(): StudentState {
           goOffline("You're offline. Connect once to log in.");
           return;
         }
+        clearPersonalData(); // the login has really ended (replaced code, or removed for good)
         router.replace("/login");
         return;
       }
@@ -115,6 +116,7 @@ export function useStudent(): StudentState {
         return;
       }
       if (known && sameIdentity(known, who)) return; // already on screen
+      if (cached?.studentId && !who.studentId) clearPersonalData(); // taken off the list: this phone forgets them too
       if (!who.studentId && who.manager) {
         router.replace("/manager");
         return;

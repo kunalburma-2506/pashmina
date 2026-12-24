@@ -22,3 +22,6 @@ load/*.json
 signing-key-info.txt
 *.apk
 *.aab
+
+# Backups hold real names and phone numbers: never in the project
+pashmina-*.json.gz

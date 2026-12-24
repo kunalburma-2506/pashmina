@@ -6,6 +6,7 @@ import Icon from "@/components/Icon";
 import { apiFetch, NeedsLogin, saveProblem } from "@/components/session";
 import Sheet from "@/components/Sheet";
 import Shell, { Toast, useToast } from "@/components/Shell";
+import RemovePerson from "@/components/RemovePerson";
 import StudentMoney from "@/components/StudentMoney";
 import { useAdmin } from "@/components/useAdmin";
 import { initials, showPhone } from "@/components/useProfile";
@@ -142,6 +143,14 @@ export default function PeoplePage() {
               kind={kind}
               person={open === "new" ? null : open}
               supabase={supabase}
+              head={head}
+              sending={sending}
+              onSending={setSending}
+              onRemoved={(name, stays) => {
+                setOpen(null);
+                say(!stays ? `${name}'s details are removed.` : kind === "student" ? `${name} is no longer a student here, but is still an admin and can log in.` : `${name} is no longer an admin, but is still a student here and can log in.`);
+                load();
+              }}
               onCode={load}
               onSaved={(p, isNew) => {
                 // A new number means a new code: the old one stopped working with the old number.
@@ -160,7 +169,7 @@ export default function PeoplePage() {
   );
 }
 
-function PersonForm({ kind, person, supabase, onSaved, onCode }: { kind: Kind; person: Person | null; supabase: SupabaseClient; onSaved: (p: Person, isNew: boolean) => void; onCode: () => void }) {
+function PersonForm({ kind, person, supabase, head, sending, onSending, onRemoved, onSaved, onCode }: { kind: Kind; person: Person | null; supabase: SupabaseClient; head: boolean; sending: boolean; onSending: (sending: boolean) => void; onRemoved: (name: string, stays: boolean) => void; onSaved: (p: Person, isNew: boolean) => void; onCode: () => void }) {
   const [d, setD] = useState({
     name: person?.name ?? "",
     phone: person ? person.phone.slice(2) : "",
@@ -213,6 +222,7 @@ function PersonForm({ kind, person, supabase, onSaved, onCode }: { kind: Kind; p
           </button>
         )}
       </form>
+      {head && person && !person.me && <RemovePerson kind={kind} id={person.id} name={person.name} supabase={supabase} disabled={busy || sending} onSending={onSending} onRemoved={(stays) => onRemoved(person.name, stays)} />}
     </>
   );
 }

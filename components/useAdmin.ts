@@ -44,6 +44,7 @@ export function useAdmin(): AdminState {
         if (cancelled) return;
         if (!data.session) {
           if (!navigator.onLine || isAuthRetryableFetchError(error)) return offline();
+          clearPersonalData(); // the login has really ended; the counter's unsent scans are kept
           router.replace(`/login?next=${path}`);
           return;
         }

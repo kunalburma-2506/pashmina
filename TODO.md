@@ -59,7 +59,7 @@
 - [ ] Before real use: the real menu, prices, times and hostel name; test money off.
 - [ ] Before full use with 2,000 students: write the backup in pieces. In one piece it gets too big after
       about 4 months, when Supabase's free plan is full too.
-- [ ] A button for the head admin to remove a person's details for good (now only by hand in Supabase).
+- [x] The head admin can remove a person's details for good: People > the person (24 Dec 2026).
 - [x] Android APK made (24 Dec 2026, version 1.0.0). See README, "Android app (APK)".
 - [ ] Try the APK on a real Android phone: opens without a browser bar, camera scan, a test top-up.
 - [ ] During 2027 Google will ask for verified developers for apps installed outside its store, in every

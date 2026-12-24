@@ -10,7 +10,9 @@ import { useAdmin } from "@/components/useAdmin";
 import { rupees } from "@/lib/rules/wallet";
 import type { SupabaseClient } from "@/lib/supabase/browser";
 
-interface Change extends MoneyLine {
+interface Change extends Omit<MoneyLine, "kind"> {
+  /** removed: a person's details were deleted; reason then says which kind of person */
+  kind: "refund" | "credit" | "debit" | "removed";
   everyone: boolean;
   people: number;
   student: string | null;
@@ -81,17 +83,21 @@ export default function ChangesPage() {
       <OfflineNote {...admin} />
       {failed && <p className="note bad" style={{ marginTop: 14 }}>Couldn&apos;t load the list. <button type="button" className="link-button" onClick={() => load()}>Try again</button></p>}
       {!lines && !failed && status !== "offline" && <p className="note" style={{ marginTop: 14 }}>Loading…</p>}
-      {lines?.length === 0 && <p className="note" style={{ marginTop: 14 }}>No refunds or corrections yet. To make one for a single student: People, then the student.</p>}
+      {lines?.length === 0 && <p className="note" style={{ marginTop: 14 }}>No refunds, corrections or removals yet. To refund a single student: People, then the student.</p>}
       {!!lines?.length && (
         <ul className="money">
           {lines.map((l) => (
             <li key={l.id}>
               <div className="grow">
-                {l.everyone ? students(l.people) : `${l.student}${l.room ? `, room ${l.room}` : ""}`}
-                <div className="note">{l.kind === "refund" ? `Refund${l.meals ? ` for ${mealName(l.meals)}` : ""}` : "Correction"}: {l.reason}</div>
+                {l.kind === "removed" ? `Removed ${l.reason === "admin" ? "an admin" : "a student"}` : l.everyone ? students(l.people) : `${l.student}${l.room ? `, room ${l.room}` : ""}`}
+                <div className="note">
+                  {l.kind === "removed"
+                    ? l.reason === "admin" ? "Their details are deleted" : `Their details are deleted. The wallet held ${rupees(l.amount_paise)}`
+                    : `${l.kind === "refund" ? `Refund${l.meals ? ` for ${mealName(l.meals)}` : ""}` : "Correction"}: ${l.reason}`}
+                </div>
                 <div className="note">{lineTime(l)}, by {l.by}</div>
               </div>
-              <div className="amount">{l.kind === "debit" ? "−" : "+"}{rupees(l.amount_paise)}</div>
+              {l.kind !== "removed" && <div className="amount">{l.kind === "debit" ? "−" : "+"}{rupees(l.amount_paise)}</div>}
             </li>
           ))}
         </ul>
