@@ -26,7 +26,9 @@ export function creditAmount(current: TxStatus, event: "paid" | "failed", amount
 
 export const RECHECK_AFTER_MS = 2 * 60 * 1000; // re-check pending top-ups after 2 minutes
 export const GIVE_UP_AFTER_MS = 30 * 60 * 1000; // nobody started paying in 30 minutes: failed, no money taken
-export const GIVE_UP_ATTEMPTED_MS = 24 * 60 * 60 * 1000; // a payment was tried: wait up to a day for the bank
+// A payment was tried: Razorpay keeps asking a slow bank for 3 days, so wait a day longer than
+// that. Once it is "failed" nobody asks again, and the money would never arrive.
+export const GIVE_UP_ATTEMPTED_MS = 4 * 24 * 60 * 60 * 1000;
 
 /**
  * Razorpay order statuses: "created" (nobody has tried to pay), "attempted"
@@ -40,7 +42,7 @@ export type GatewayOrderStatus = "created" | "attempted" | "paid" | "unknown";
  * - "too_new": wait, the student may still be on the payment page
  * - "mark_paid": Razorpay says paid
  * - "mark_failed": Razorpay says nobody even tried to pay for 30 minutes
- *   (or a tried payment never completed within a day)
+ *   (or a tried payment never completed within 4 days)
  * - "wait": keep it pending and check again later (also when Razorpay couldn't
  *   be asked: an outage must never turn a real payment into "failed")
  */

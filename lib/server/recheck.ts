@@ -9,13 +9,16 @@ interface PendingTx {
   created_at: string;
 }
 
+const AT_ONCE = 5; // how many Razorpay is asked about at the same moment
+
 export async function recheckPending(
   service: SupabaseClient,
   rows: PendingTx[],
   now = new Date(),
 ): Promise<{ paid: number; failed: number; waiting: number }> {
   const summary = { paid: 0, failed: 0, waiting: 0 };
-  for (const row of rows) {
+  let problem: string | null = null;
+  const check = async (row: PendingTx) => {
     const createdAt = new Date(row.created_at);
     // Don't bother Razorpay about very new top-ups; the student may still be paying.
     const gateway = now.getTime() - createdAt.getTime() < RECHECK_AFTER_MS ? "unknown" : await fetchOrderStatus(row.gateway_ref);
@@ -23,16 +26,19 @@ export async function recheckPending(
     if (action === "mark_paid" || action === "mark_failed") {
       const status = action === "mark_paid" ? "paid" : "failed";
       const { error } = await service.rpc("settle_topup", { p_gateway_ref: row.gateway_ref, p_status: status });
-      if (error) throw new Error(`settle_topup failed: ${error.message}`);
-      summary[status] += 1;
+      if (error) problem = `settle_topup failed: ${error.message}`;
+      else summary[status] += 1;
     } else {
       summary.waiting += 1;
     }
-  }
+  };
+  for (let i = 0; i < rows.length; i += AT_ONCE) await Promise.all(rows.slice(i, i + AT_ONCE).map(check));
+  // Only now, so one that can't be saved never keeps the others waiting.
+  if (problem) throw new Error(problem);
   return summary;
 }
 
-/** All pending top-ups older than 2 minutes, optionally for one student. */
+/** Pending top-ups older than 2 minutes, newest first, optionally for one student. */
 export async function loadStuckTopups(service: SupabaseClient, studentId?: string): Promise<PendingTx[]> {
   let query = service
     .from("wallet_transactions")
@@ -41,6 +47,7 @@ export async function loadStuckTopups(service: SupabaseClient, studentId?: strin
     .eq("status", "pending")
     .not("gateway_ref", "is", null)
     .lt("created_at", new Date(Date.now() - RECHECK_AFTER_MS).toISOString())
+    .order("created_at", { ascending: false })
     .limit(100);
   if (studentId) query = query.eq("student_id", studentId);
   const { data, error } = await query;

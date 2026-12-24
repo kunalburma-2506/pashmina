@@ -3,6 +3,8 @@
 // the same functions records what the script asks for.
 import { execFile } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { PGlite } from "@electric-sql/pglite";
@@ -101,6 +103,59 @@ describe("npm run db:schedule", () => {
     expect(r.out).toContain("broke off: connection lost");
     expect(r.out).not.toContain("last run: never");
   }, 60_000);
+
+  it("payments: tries the online app first, keeps the secret in the vault, and then looks every minute", async () => {
+    await db.exec(`
+      create schema net; create schema vault;
+      create table net._http_response (id bigint, status_code int, error_msg text);
+      create table vault.secrets (id uuid primary key default gen_random_uuid(), name text unique, secret text);
+      create function vault.create_secret(s text, n text) returns uuid language sql as $$ insert into vault.secrets (secret, name) values ($1, $2) returning id $$;
+      create function vault.update_secret(i uuid, s text) returns void language sql as $$ update vault.secrets set secret = $2 where id = $1 $$;`);
+    let answer = 404;
+    const calls: string[] = [];
+    const site = createServer((req, res) => {
+      calls.push(`${req.method} ${req.url} ${req.headers.authorization}`);
+      res.writeHead(answer).end("{}");
+    });
+    await new Promise<void>((r) => site.listen(0, "127.0.0.1", r));
+    try {
+      env.CRON_SECRET = "timer-secret-1";
+      env.PASHMINA_SITE_URL = "";
+      expect((await schedule("payments")).out).toContain("PASHMINA_SITE_URL");
+      env.PASHMINA_SITE_URL = "http://pashmina.example";
+      expect((await schedule("payments")).out).toContain("must look like https://");
+      env.PASHMINA_SITE_URL = `http://127.0.0.1:${(site.address() as AddressInfo).port}/`;
+      expect((await schedule("payments")).out).toContain("too old");
+      answer = 401;
+      expect((await schedule("payments")).out).toContain("another CRON_SECRET");
+      expect((await jobs()).map((j) => j.jobname)).not.toContain("pashmina-topups");
+
+      answer = 200;
+      for (const secret of ["timer-secret-1", "timer-secret-2"]) {
+        env.CRON_SECRET = secret;
+        const r = await schedule("payments");
+        expect(r.ok, r.out).toBe(true);
+        expect(r.out).not.toContain(secret);
+        expect(calls.at(-1)).toBe(`POST /api/cron/topups Bearer ${secret}`);
+      }
+      expect((await db.query("select name, secret from vault.secrets order by name")).rows).toEqual([
+        { name: "pashmina_cron_secret", secret: "timer-secret-2" },
+        { name: "pashmina_site", secret: env.PASHMINA_SITE_URL.slice(0, -1) },
+      ]);
+      expect((await jobs()).filter((j) => j.jobname === "pashmina-topups")).toEqual([{ jobname: "pashmina-topups", schedule: "* * * * *", command: "select public.check_topups()", active: true }]);
+
+      await db.exec("insert into job_status (name, last_run_at, last_result) values ('topups', now(), '{\"request\": 7}'); insert into net._http_response values (7, 500, null)");
+      expect((await schedule("status")).out).toMatch(/pashmina-topups: on, every minute[\s\S]*last payment check: .*failed \(500\)/);
+      // stopping the charges doesn't stop payments from arriving
+      await schedule("off");
+      expect((await jobs()).map((j) => j.jobname)).toEqual(["pashmina-topups"]);
+      expect((await schedule("payments", "off")).out).toContain("Off.");
+      expect(await jobs()).toEqual([]);
+      expect((await schedule()).ok).toBe(true);
+    } finally {
+      await new Promise((r) => site.close(r));
+    }
+  }, 90_000);
 
   it("turns off only Pashmina's jobs", async () => {
     await db.exec("insert into cron.job (jobname, schedule, command) values ('someone-elses', '* * * * *', 'select 1')");

@@ -2,23 +2,13 @@
 // 1 + 2. The same job the database's own timer runs (npm run db:schedule): adds the
 //    coming week's meals, then the cutoff charge (booking rule 8). Both may be on:
 //    nothing is ever charged twice.
-// 3. Re-checks top-ups stuck in pending (wallet rule 5). Only this route can, because
-//    it has to ask Razorpay.
-import { timingSafeEqual } from "node:crypto";
+// 3. Re-checks top-ups stuck in pending (wallet rule 5), like /api/cron/topups.
+import { fromOurTimer } from "@/lib/server/cronAuth";
 import { loadStuckTopups, recheckPending } from "@/lib/server/recheck";
 import { fail, serviceSupabase } from "@/lib/supabase/server";
 
-function authorised(req: Request): boolean {
-  const secret = process.env.CRON_SECRET;
-  const given = req.headers.get("authorization") ?? "";
-  if (!secret) return false;
-  const a = Buffer.from(given);
-  const b = Buffer.from(`Bearer ${secret}`);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
 async function run(req: Request) {
-  if (!authorised(req)) return fail(401, "Not allowed.");
+  if (!fromOurTimer(req)) return fail(401, "Not allowed.");
   try {
     const service = serviceSupabase();
 

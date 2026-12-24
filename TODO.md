@@ -61,8 +61,9 @@
 - [ ] Try it on a real iPhone (Safari > Share > Add to Home Screen). Never done yet.
 - [ ] Real SMS codes: needs a paid Twilio account (see README, "Real people and login codes").
 - [x] Top-ups work with Razorpay **test** keys (a pretend payment was added to the wallet).
-- [ ] Razorpay webhook (README, Payments): credits a payment even if the student closes the app
-      halfway. Without it, that happens the next time they open the Wallet.
+- [x] A payment is credited even if the student closes the app halfway (24 Dec 2026): the database's
+      timer looks every minute. How it's going: `npm run db:schedule status`.
+- [ ] Optional: the Razorpay webhook (README, Payments) makes that seconds instead of minutes.
 - [x] A scheduler for the background job (cutoff charges, next week's meals): built and tested.
 - [x] Meal charging is **on** since 23 Dec 2026, every 5 minutes. The first run was checked by hand.
       Off again: `npm run db:schedule off`.

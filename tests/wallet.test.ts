@@ -50,11 +50,13 @@ describe("wallet rules (plan.md section 3)", () => {
     expect(recheckAction(start, at(60 * 48), null)).toBe("wait");
   });
 
-  it("rule 5: a tried payment gets a full day before it is called failed", () => {
+  it("rule 5: a tried payment gets longer than the 3 days Razorpay gives a slow bank", () => {
     const start = new Date("2026-12-21T10:00:00Z");
     const at = (min: number) => new Date(start.getTime() + min * 60_000);
     expect(recheckAction(start, at(60), "attempted")).toBe("wait");
-    expect(recheckAction(start, at(24 * 60), "attempted")).toBe("mark_failed");
+    expect(recheckAction(start, at(3 * 24 * 60 + 60), "attempted")).toBe("wait");
+    expect(recheckAction(start, at(3 * 24 * 60 + 60), "paid")).toBe("mark_paid");
+    expect(recheckAction(start, at(4 * 24 * 60), "attempted")).toBe("mark_failed");
   });
 
   it("top-up limits are ₹50 to ₹5,000 in whole paise", () => {

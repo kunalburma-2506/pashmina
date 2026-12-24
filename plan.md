@@ -132,9 +132,9 @@ checks payments in the same request. One slow step blocks everyone.
 3. Only a payment confirmation that is **signed by Razorpay** (webhook signature or a
    direct status check with our secret key) can mark a top-up *paid*.
 4. The same confirmation arriving twice credits the wallet only once.
-5. Pending top-ups older than 2 minutes are re-checked. They are marked
+5. Pending top-ups older than 2 minutes are re-checked, also when the student's app is closed. They are marked
    *failed — no money taken* only when Razorpay itself says nobody paid (30 minutes
-   with no attempt, or a day for an attempt that never completed). If Razorpay can't
+   with no attempt, or 4 days for an attempt that never completed: Razorpay gives a slow bank 3). If Razorpay can't
    be reached, the top-up stays pending: an outage never turns a payment into "failed".
 6. An admin can give back the price of a charged meal, **once** per student and meal. It goes
    to the wallet, not to a bank.

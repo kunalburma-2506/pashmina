@@ -88,7 +88,7 @@ npm test
    - Admin: **90000 00000**, code **654321**
 
 **Changing the database later:** never edit a file in `supabase/migrations` that has
-already run. Add a new one with the next number (`0009_...sql`) and run
+already run. Add a new one with the next number (`0010_...sql`) and run
 `npm run db:setup` again. It stops with a message if an applied file was edited.
 
 ## Real people and login codes
@@ -189,7 +189,8 @@ for it). Log in there once as an admin, **while online**, over https.
 
 - Top-ups open Razorpay's own checkout (it closes itself after 15 minutes). Pashmina
   never sees card or bank details.
-- Razorpay > Settings > **Webhooks**: URL `https://<your-site>/api/razorpay/webhook`,
+- **Optional**, a payment then arrives in seconds instead of minutes (see "The background job"
+  for the check that needs nothing at Razorpay). Razorpay > Settings > **Webhooks**: URL `https://<your-site>/api/razorpay/webhook`,
   events `order.paid` and `payment.captured`, secret = `RAZORPAY_WEBHOOK_SECRET`.
   (On localhost webhooks can't reach you; the checkout's own confirmation and the
   automatic re-check still update the wallet.)
@@ -219,10 +220,22 @@ npm run db:schedule
 - Someone added (or un-paused) after a cutoff pays for that meal only if they ate it.
 - Every night at 3 am it also deletes week-old records of taps and of its own runs.
 
-**Stuck top-ups** need Razorpay, which the database can't ask. The Wallet screen
-re-checks them when the student opens it. Once the site is online, any scheduler can
-also call `/api/cron/close-meals` with the header `Authorization: Bearer <CRON_SECRET>`:
-it runs the same meal job and re-checks every stuck top-up.
+**Payments when the student closes the app.** Only the website can ask Razorpay whether a
+payment went through. So the timer looks every minute, and wakes the website when a top-up
+is waiting. The money arrives within a few minutes, whatever the student does. Once the app
+is online, put its address in `.env.local` as `PASHMINA_SITE_URL` and run:
+
+```powershell
+npm run db:schedule payments
+```
+
+- Run it again after changing `CRON_SECRET` or the address. The secret is kept in Supabase's
+  vault.
+- `npm run db:schedule off` stops charging meals but not this. This one is turned off with
+  `npm run db:schedule payments off`.
+- Without it, a top-up closed halfway waits until the student opens the Wallet again.
+- Another scheduler can do the same: call `/api/cron/topups` (POST) with the header
+  `Authorization: Bearer <CRON_SECRET>`.
 
 ## Load test (Phase 1 gate)
 
