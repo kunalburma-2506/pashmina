@@ -10,6 +10,7 @@ const LINKS: { href: string; label: string; icon: IconName }[] = [
   { href: "/pass", label: "Today's passes", icon: "qr" },
   { href: "/loom", label: "Plan my week", icon: "week" },
   { href: "/history", label: "Booking history", icon: "history" },
+  { href: "/privacy", label: "Your data and privacy", icon: "key" },
 ];
 
 export default function MyProfilePage() {

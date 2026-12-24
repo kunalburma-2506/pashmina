@@ -266,6 +266,13 @@ a.pill .icon { color: var(--dye-text); }
 .dish-row { display: grid; grid-template-columns: 1fr 116px 44px; gap: 8px; margin-bottom: 8px; align-items: center; }
 .dish-row select { padding: 10px 30px 10px 12px; background-position: right 8px center; }
 .dish-row .icon-button { margin: 0; }
+.plain ul { list-style: disc; padding-left: 22px; }
+.plain li { padding: 3px 0; }
+.plain p + p { margin-top: 10px; }
+.plain > p:first-child { margin-top: 18px; }
+.rule-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+.rule-row label { margin-top: 8px; }
+.rule-row select { grid-column: 1 / -1; margin-top: 10px; }
 .time-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .me-card { display: flex; gap: 18px; align-items: center; }
 .me-card h2 { margin: 0 0 6px; font-size: 24px; }

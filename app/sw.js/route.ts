@@ -11,7 +11,7 @@ export const dynamic = "force-static";
 
 const SCRIPT = String.raw`
 const CACHE = "pashmina-__BUILD__";
-const SHELL = ["/", "/meals", "/loom", "/pass", "/history", "/wallet", "/me", "/login", "/counter", "/manager", "/menu", "/people", "/account", "/manifest.webmanifest", "/logo.svg"];
+const SHELL = ["/", "/meals", "/loom", "/pass", "/history", "/wallet", "/me", "/login", "/counter", "/manager", "/menu", "/people", "/account", "/changes", "/privacy", "/manifest.webmanifest", "/logo.svg"];
 const FETCH_TIMEOUT_MS = 30000;
 const BUILD_TAG = '<meta name="pashmina-build" content="__BUILD__"';
 

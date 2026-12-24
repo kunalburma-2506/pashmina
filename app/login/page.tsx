@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { isAuthRetryableFetchError } from "@supabase/auth-js";
 import DayWeave from "@/components/DayWeave";
@@ -13,7 +14,7 @@ import { skyNow } from "@/lib/serving";
 type Side = "student" | "admin";
 const PAGES: Record<Side, string[]> = {
   student: ["/", "/meals", "/loom", "/pass", "/history", "/wallet", "/me"],
-  admin: ["/manager", "/counter", "/menu", "/people", "/account"],
+  admin: ["/manager", "/counter", "/menu", "/people", "/account", "/changes"],
 };
 /** Where to go after login: ?next=/counter etc. Only pages of this site, on the side chosen. */
 function nextPage(side: Side): string {
@@ -251,6 +252,11 @@ export default function LoginPage() {
               </>
             )}
           </>
+        )}
+        {!side && (
+          <p className="note" style={{ marginTop: 22, textAlign: "center" }}>
+            <Link href="/privacy">What Pashmina keeps about you</Link>
+          </p>
         )}
         {message && (
           <p className={`note ${message.bad ? "bad" : ""}`} role="status" style={{ marginTop: 16 }}>

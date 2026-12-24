@@ -1,10 +1,13 @@
 "use client";
 import { useId, useState } from "react";
+import { rupees } from "@/lib/rules/wallet";
 import { timeRange, type MealTime } from "@/lib/serving";
 import Icon from "./Icon";
 import { isOpen, type MealRow, type MealWithStatus } from "./meals";
 import type { Wanted } from "./useBooking";
 import { dayInText, dayName, istDate, istTime } from "./useStudent";
+
+export const price = (meal: MealRow) => (meal.price_paise ? rupees(meal.price_paise) : "Free");
 
 /** Where a meal stands, in one or two words. */
 export function mealState(meal: MealWithStatus): { text: string; tone: string } {
@@ -84,7 +87,7 @@ export default function MealCard({
         <>
           <SkipOrBook meal={meal} busy={busy} disabled={!live || busy} onChoose={onChoose} />
           <p className="note" style={{ marginTop: 8 }}>
-            {live ? `Change till ${closing(meal)}` : "Connect to the internet to change this"}
+            {live ? `${price(meal)}. Change till ${closing(meal)}` : "Connect to the internet to change this"}
           </p>
         </>
       )}

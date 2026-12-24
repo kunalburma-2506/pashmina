@@ -112,6 +112,9 @@ async function freshToken(supabase: SupabaseClient): Promise<string | null> {
 
 export class NeedsLogin extends Error {}
 
+/** Did the database itself refuse a save (undoing everything), or did the answer just not arrive? */
+export const refused = (code: unknown): boolean => typeof code === "string" && /^(PGRST\d+|[0-9A-Z]{5})$/.test(code);
+
 /** Why did a save fail? An ended login must not be blamed on the internet. */
 export async function saveProblem(supabase: SupabaseClient, otherwise = "Couldn't save. Check the internet and try again."): Promise<string> {
   const token = await freshToken(supabase).catch(() => "no answer");

@@ -21,7 +21,7 @@ const ADMIN: Tab[] = [
   { href: "/counter", label: "Scan", icon: "scan" },
   { href: "/menu", label: "Menu", icon: "meals" },
   { href: "/people", label: "People", icon: "people" },
-  { href: "/account", label: "Profile", icon: "person" },
+  { href: "/account", label: "Profile", icon: "person", also: ["/changes"] },
 ];
 const lit = (t: Tab, path: string) => t.href === path || !!t.also?.includes(path);
 

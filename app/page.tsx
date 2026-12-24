@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import DayWeave from "@/components/DayWeave";
 import Icon, { mealIcon } from "@/components/Icon";
-import { closing, mealState, SkipOrBook } from "@/components/MealCard";
+import { closing, mealState, price, SkipOrBook } from "@/components/MealCard";
 import { isOpen, menuText, type MealWithStatus } from "@/components/meals";
 import { prefetchPasses, pruneOldPasses } from "@/components/passes";
 import PassSheet from "@/components/PassSheet";
@@ -84,7 +84,7 @@ export default function HomePage() {
             <p className="menu-line">{menuText(next)}</p>
             <p className="note">
               {nextTime && timeRange(nextTime)}
-              {isOpen(next) && next.status !== "consumed" && `. Change till ${closing(next)}.`}
+              {isOpen(next) && next.status !== "consumed" && `. ${price(next)}, change till ${closing(next)}.`}
             </p>
             {isOpen(next) && next.status !== "consumed" && (
               <SkipOrBook meal={next} busy={pending.has(next.id)} disabled={!live || pending.has(next.id)} onChoose={(w) => choose(next, w)} />

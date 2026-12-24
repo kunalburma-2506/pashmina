@@ -3,27 +3,37 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { SupabaseClient } from "@/lib/supabase/browser";
 import { adminGate, OfflineNote } from "@/components/AdminGate";
 import Icon, { mealIcon } from "@/components/Icon";
-import { Dishes } from "@/components/MealCard";
+import { closing, Dishes, price } from "@/components/MealCard";
 import type { MealRow } from "@/components/meals";
-import { saveProblem } from "@/components/session";
+import { refused, saveProblem } from "@/components/session";
 import Sheet from "@/components/Sheet";
 import Shell, { Toast, useToast } from "@/components/Shell";
 import { useAdmin } from "@/components/useAdmin";
 import { useNow } from "@/components/useNow";
 import { dayInText, dayName, istDate, useIstToday } from "@/components/useStudent";
+import { MAX_PRICE_PAISE, rupees, typedPaise } from "@/lib/rules/wallet";
 import { DEFAULT_TIMES, timeRange, type MealTime } from "@/lib/serving";
 
 type Dish = { name: string; diet_tag: string };
+/** What a meal costs and until when it can be skipped. */
+interface Rule {
+  type: string;
+  price_paise: number;
+  skip_until: string;
+  skip_day_before: boolean;
+}
 const MAX_DISHES = 12;
 
 export default function MenuPage() {
   const admin = useAdmin();
-  const { supabase, status, hostel, retry } = admin;
+  const { supabase, status, hostel, head, retry } = admin;
   const today = useIstToday();
   const now = useNow(60_000); // dates only on the phone, never from the day the app was built
   const [offset, setOffset] = useState(0);
   const [meals, setMeals] = useState<MealRow[] | null>(null);
   const [times, setTimes] = useState<MealTime[]>(DEFAULT_TIMES);
+  const [rules, setRules] = useState<Rule[] | null>(null);
+  const [editRules, setEditRules] = useState(false);
   const [failed, setFailed] = useState(false);
   const [editing, setEditing] = useState<MealRow | null>(null);
   const [editTimes, setEditTimes] = useState(false);
@@ -36,13 +46,16 @@ export default function MenuPage() {
     const mine = ++latest.current;
     const [m, t] = await Promise.all([
       supabase.from("meals").select("id, date, type, cutoff_at, price_paise, closed, menu_items(name, diet_tag, position)").eq("hostel_id", hostelId).gte("date", today).lte("date", istDate(6)).order("cutoff_at"),
-      supabase.from("meal_times").select("type, serve_from, serve_to").eq("hostel_id", hostelId),
+      supabase.from("meal_times").select("type, serve_from, serve_to, price_paise, skip_until, skip_day_before").eq("hostel_id", hostelId),
     ]);
     if (mine !== latest.current) return;
     setFailed(!!(m.error || t.error));
     if (m.error || t.error) return retry(); // has the login ended?
     setMeals(m.data.map((x) => ({ ...x, menu_items: [...x.menu_items].sort((a, b) => a.position - b.position) })) as MealRow[]);
-    if (t.data.length === 4) setTimes(t.data);
+    if (t.data.length === 4) {
+      setTimes(t.data);
+      setRules(t.data);
+    }
   }, [supabase, hostelId, status, today, retry]);
   useEffect(() => {
     load();
@@ -95,10 +108,17 @@ export default function MenuPage() {
               </button>
             </div>
             <Dishes meal={m} />
+            <p className="note">{price(m)}. Skip till {closing(m)}.</p>
           </article>
         );
       })}
       {meals && <p className="note">New weeks start with the same dishes as the week before.</p>}
+      {head && (
+        <button type="button" className="line wide" style={{ marginTop: 14 }} disabled={!rules} onClick={() => setEditRules(true)}>
+          <Icon name="wallet" size={20} />
+          Prices and skip times
+        </button>
+      )}
       {supabase && (
         <>
           <Sheet open={!!editing} title={editing ? `${editing.type.charAt(0).toUpperCase()}${editing.type.slice(1)}, ${dayInText(editing.date)}` : ""} onClose={() => setEditing(null)}>
@@ -111,6 +131,20 @@ export default function MenuPage() {
                   setMeals((ms) => ms?.map((m) => (m.id === editing.id ? { ...m, menu_items: items } : m)) ?? null);
                   setEditing(null);
                   say("Menu saved. Students see it now.");
+                }}
+              />
+            )}
+          </Sheet>
+          <Sheet open={editRules && !!rules} title="Prices and skip times" onClose={() => setEditRules(false)}>
+            {rules && (
+              <RulesForm
+                rules={rules}
+                supabase={supabase}
+                onUnclear={load}
+                onSaved={(text) => {
+                  setEditRules(false);
+                  say(text);
+                  load();
                 }}
               />
             )}
@@ -188,6 +222,63 @@ function DishForm({ meal, supabase, onSaved }: { meal: MealRow; supabase: Supaba
   );
 }
 
+const TIME_WHY: Record<string, string> = {
+  overlap: "Two meals overlap. Each one must end before the next starts.",
+  before_deadline: "A meal can't start while students may still skip it. The head admin can change that under Prices and skip times.",
+};
+
+function RulesForm({ rules, supabase, onSaved, onUnclear }: { rules: Rule[]; supabase: SupabaseClient; onSaved: (text: string) => void; onUnclear: () => void }) {
+  const [list, setList] = useState(() => DEFAULT_TIMES.map(({ type }) => {
+    const r = rules.find((x) => x.type === type)!;
+    return { type, price: String(r.price_paise / 100), skip_until: r.skip_until.slice(0, 5), skip_day_before: r.skip_day_before };
+  }));
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const change = (type: string, part: Partial<(typeof list)[number]>) => setList((l) => l.map((x) => (x.type === type ? { ...x, ...part } : x)));
+
+  async function save() {
+    const p_rules = list.map(({ price, ...r }) => ({ ...r, price_paise: typedPaise(price) }));
+    const bad = p_rules.find((r) => r.price_paise === null || r.price_paise > MAX_PRICE_PAISE);
+    if (bad) return setProblem(`Type a price for ${bad.type}, up to ${rupees(MAX_PRICE_PAISE)}. 0 means free.`);
+    setBusy(true);
+    setProblem(null);
+    const { data, error } = await supabase.rpc("set_meal_rules", { p_rules });
+    setBusy(false);
+    if (error) {
+      setProblem(await saveProblem(supabase, refused(error.code) ? "That didn't work, and nothing was changed." : "No clear answer, so it may already be saved. Save again to be sure."));
+      onUnclear(); // or the page would go on showing the old prices
+    } else if (!data.ok) setProblem(data.reason === "after_start" ? "Skipping must end before the meal is served." : "Please check the prices and times.");
+    else onSaved(data.changed ? `Saved. ${data.changed} coming ${data.changed === 1 ? "meal" : "meals"} changed, from ${dayInText(data.from)}.` : "Saved.");
+  }
+
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); save(); }}>
+      <p className="note">Counts from tomorrow. A meal keeps its old price and time if less than an hour would be left to skip it. Students see the new ones on their meals at once. A single meal that was made free stays free.</p>
+      {list.map((r) => (
+        <fieldset key={r.type} style={{ border: 0, padding: 0, margin: "18px 0 0" }}>
+          <legend className="type" style={{ padding: 0 }}>{r.type}</legend>
+          <div className="rule-row">
+            <div>
+              <label htmlFor={`price-${r.type}`}>Price in ₹</label>
+              <input id={`price-${r.type}`} inputMode="decimal" value={r.price} onChange={(e) => change(r.type, { price: e.target.value })} autoComplete="off" required />
+            </div>
+            <div>
+              <label htmlFor={`until-${r.type}`}>Skip till</label>
+              <input id={`until-${r.type}`} type="time" value={r.skip_until} onChange={(e) => change(r.type, { skip_until: e.target.value })} required />
+            </div>
+            <select aria-label={`Which day to skip ${r.type}`} value={r.skip_day_before ? "before" : "same"} onChange={(e) => change(r.type, { skip_day_before: e.target.value === "before" })}>
+              <option value="same">on the same day</option>
+              <option value="before">on the day before</option>
+            </select>
+          </div>
+        </fieldset>
+      ))}
+      {problem && <p className="note bad" role="alert" style={{ marginTop: 14 }}>{problem}</p>}
+      <button type="submit" className="wide" style={{ marginTop: 18 }} disabled={busy}>{busy ? "Saving…" : "Save"}</button>
+    </form>
+  );
+}
+
 function TimesForm({ times, supabase, onSaved }: { times: MealTime[]; supabase: SupabaseClient; onSaved: (t: MealTime[]) => void }) {
   const [list, setList] = useState(() => DEFAULT_TIMES.map(({ type }) => {
     const t = times.find((x) => x.type === type)!;
@@ -202,7 +293,7 @@ function TimesForm({ times, supabase, onSaved }: { times: MealTime[]; supabase: 
     const { data, error } = await supabase.rpc("set_meal_times", { p_times: list });
     setBusy(false);
     if (error) setProblem(await saveProblem(supabase));
-    else if (!data.ok) setProblem(data.reason === "overlap" ? "Two meals overlap. Each one must end before the next starts." : "Each meal must end after it starts.");
+    else if (!data.ok) setProblem(TIME_WHY[data.reason] ?? "Each meal must end after it starts.");
     else onSaved(list);
   }
 

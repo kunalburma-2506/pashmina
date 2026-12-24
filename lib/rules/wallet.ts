@@ -75,11 +75,17 @@ export function validTopup(amountPaise: unknown): amountPaise is number {
 /** The most an admin can add or take in one correction (correct_wallet checks it too). */
 export const MAX_CORRECTION_PAISE = 500_000;
 
-/** What an admin typed as an amount ("70", "₹1,250.50") in paise; null if it isn't a usable one. */
-export function correctionPaise(typed: string): number | null {
+/** The highest price of one meal (set_meal_rules checks it too). */
+export const MAX_PRICE_PAISE = 100_000;
+
+/** What an admin typed as an amount ("70", "₹1,250.50") in paise; null if it isn't one. */
+export function typedPaise(typed: string): number | null {
   const m = /^(\d{1,5})(?:\.(\d{1,2}))?$/.exec(typed.replace(/[₹,\s]/g, ""));
-  const paise = m ? Number(m[1]) * 100 + Number((m[2] ?? "").padEnd(2, "0")) : 0;
-  return paise > 0 && paise <= MAX_CORRECTION_PAISE ? paise : null;
+  return m ? Number(m[1]) * 100 + Number((m[2] ?? "").padEnd(2, "0")) : null;
+}
+export function correctionPaise(typed: string): number | null {
+  const paise = typedPaise(typed);
+  return paise && paise <= MAX_CORRECTION_PAISE ? paise : null;
 }
 
 /** ₹ text from paise, e.g. 12550 -> "₹125.50". */

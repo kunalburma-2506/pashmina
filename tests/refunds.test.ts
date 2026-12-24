@@ -194,6 +194,51 @@ describe("who may do it", () => {
     expect(v.lines.find((l) => l.reason === "Under a false name")?.by).toBe("Mess manager (phone ending 0002)");
   });
 
+  it("a meal is given back to everybody at once, and never twice", async () => {
+    const lunch = (await sql<{ id: string }>(`insert into meals (hostel_id, date, type, cutoff_at, price_paise) values ('${HOSTEL}', (now() at time zone 'Asia/Kolkata')::date - 2, 'lunch', now() - interval '2 days', 6500) returning id`))[0].id;
+    await call("close_meal", lunch);
+    const before = await Promise.all([asha, staffAsStudent, headAsStudent].map(balance));
+    const one = (await sql<{ id: string }>("select id from wallet_transactions where student_id = $1 and meal_id = $2", [asha, lunch]))[0].id;
+    await as(STAFF);
+    await expect(call("refund_everyone", lunch, "Not for staff")).rejects.toThrow(/not allowed/);
+    await expect(call("charged_meals", 7)).rejects.toThrow(/not allowed/);
+    await expect(call("money_changes", null)).rejects.toThrow(/not allowed/);
+    expect(await call("refund_meal", one, "Asha asked first", key())).toMatchObject({ ok: true });
+
+    await as(HEAD);
+    const meals = async () => (await call<{ id: string; charged: number; refunded: number; left_paise: number }[]>("charged_meals", 7)).find((m) => m.id === lunch);
+    expect(await meals()).toMatchObject({ charged: 3, refunded: 1, left_paise: 13000 });
+    expect(await call("refund_everyone", lunch, " x ")).toMatchObject({ reason: "bad_reason" });
+    expect(await call("refund_everyone", key(), "No such meal")).toMatchObject({ reason: "not_found" });
+    expect(await call("refund_everyone", lunch, "No gas, no lunch")).toEqual({ ok: true, people: 2, total_paise: 13000 });
+    expect(await call("refund_everyone", lunch, "No gas, no lunch")).toEqual({ ok: true, people: 0, total_paise: 0 });
+    expect(await meals()).toMatchObject({ refunded: 3, left_paise: 0 });
+    expect(await Promise.all([asha, staffAsStudent, headAsStudent].map(balance))).toEqual(before.map((b) => b + 6500));
+
+    await as(HEAD);
+    const list = await call<{ lines: { everyone: boolean; people: number; amount_paise: number; student: string | null; reason: string; by: string }[]; more: boolean }>("money_changes", null);
+    expect(list.more).toBe(false);
+    expect(list.lines[0]).toMatchObject({ everyone: true, people: 2, amount_paise: 13000, student: null, reason: "No gas, no lunch", meals: { type: "lunch" }, by: "Mess manager (phone ending 0001)" });
+    expect(list.lines[1]).toMatchObject({ everyone: false, people: 1, student: "Asha", reason: "Asha asked first", by: "Counter Staff (phone ending 0002)" });
+    await as(OTHER_HEAD);
+    expect(await call("money_changes", null)).toEqual({ lines: [], more: false });
+    expect(await call("refund_everyone", lunch, "Wrong hostel")).toMatchObject({ reason: "not_found" });
+  });
+
+  it("the list of changes comes 50 at a time, none twice and none missing", async () => {
+    await as(HEAD);
+    for (let i = 0; i < 55; i++) expect(await call("correct_wallet", asha, i % 2 ? 100 : -100, `Change ${i}`, key())).toMatchObject({ ok: true });
+    type Page = { lines: { id: string; created_at: string }[]; more: boolean };
+    const first = await call<Page>("money_changes", null);
+    expect([first.lines.length, first.more]).toEqual([50, true]);
+    const second = await call<Page>("money_changes", first.lines[49].created_at);
+    expect(second.more).toBe(false);
+    const ids = [...first.lines, ...second.lines].map((l) => l.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    const [{ n }] = await sql<{ n: number }>("select count(distinct coalesce(batch, tx_id))::int as n from wallet_changes");
+    expect(ids).toHaveLength(n);
+  });
+
   it("a paused admin can't any more, and the name on old changes stays", async () => {
     await sql("update admins set active = false where phone = $1", [phone(STAFF)]);
     await as(STAFF);
@@ -203,6 +248,6 @@ describe("who may do it", () => {
     const v = await call<View>("student_wallet", asha, 1);
     expect(v.more).toBe(true);
     expect(v.lines).toHaveLength(1);
-    expect((await call<View>("student_wallet", asha)).lines.filter((l) => l.by?.startsWith("Counter Staff ("))).toHaveLength(3);
+    expect((await call<View>("student_wallet", asha, 400)).lines.filter((l) => l.by?.startsWith("Counter Staff ("))).toHaveLength(4);
   });
 });

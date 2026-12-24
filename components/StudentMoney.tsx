@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { SupabaseClient } from "@/lib/supabase/browser";
 import { correctionPaise, MAX_CORRECTION_PAISE, rupees, type TxStatus } from "@/lib/rules/wallet";
 import { lineTime, lineTitle, mealName, takesMoney, type MoneyLine } from "./money";
-import { saveProblem } from "./session";
+import { refused, saveProblem } from "./session";
 
 interface Line extends MoneyLine {
   status: TxStatus;
@@ -30,8 +30,6 @@ const MOST = 400; // student_wallet gives no more
 // The key of a change that got no clear answer, by student. The next try uses it again, so the
 // database knows it's the same one, even if the panel was closed in between.
 const unanswered = new Map<string, string>();
-/** Did the database itself refuse (undoing everything), or did the answer just not arrive? */
-const refused = (code: unknown) => typeof code === "string" && /^(PGRST\d+|[0-9A-Z]{5})$/.test(code);
 
 /** An admin's view of one student's wallet: give a meal's price back, or put the balance right. */
 export default function StudentMoney({ studentId, name, supabase, onSending }: { studentId: string; name: string; supabase: SupabaseClient; onSending: (sending: boolean) => void }) {
