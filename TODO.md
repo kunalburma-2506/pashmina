@@ -46,7 +46,9 @@
       Switch it off before real use: `npm run test-money off`.
 - [x] Faster (24 Dec 2026): saved pages open at once, tabs share one login check, the admin home asks
       one question instead of 17. A new version now shows from the **second** time a phone opens the app.
-- [ ] New logo: pick one of the three ideas, then change the icons, the login page and the shared-link picture.
+- [x] Logo (24 Dec 2026): the four-meal bowl, on the app icons, the login page, the opening screen and
+      the shared-link picture. All of them are drawn from `public/logo.svg`; if it changes, give the
+      picture files new names, or phones may keep showing the old ones.
 - [ ] Try it on a real iPhone (Safari > Share > Add to Home Screen). Never done yet.
 - [ ] Real SMS codes: needs a paid Twilio account (see README, "Real people and login codes").
 - [x] Top-ups work with Razorpay **test** keys (a pretend payment was added to the wallet).

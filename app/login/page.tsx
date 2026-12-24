@@ -175,6 +175,7 @@ export default function LoginPage() {
     <main className="door">
       <header className="sky" data-sky={now ? skyNow(now).sky : "night"}>
         <div className="sky-in">
+          <img className="logo" src="/logo.svg" width={76} height={76} alt="" />
           <h1>Pashmina</h1>
           <p>Your hostel mess. Skip what you won&apos;t eat, pay for what you do.</p>
         </div>

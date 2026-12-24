@@ -11,7 +11,7 @@ export const dynamic = "force-static";
 
 const SCRIPT = String.raw`
 const CACHE = "pashmina-__BUILD__";
-const SHELL = ["/", "/meals", "/loom", "/pass", "/history", "/wallet", "/me", "/login", "/counter", "/manager", "/menu", "/people", "/account", "/manifest.webmanifest", "/icon.svg"];
+const SHELL = ["/", "/meals", "/loom", "/pass", "/history", "/wallet", "/me", "/login", "/counter", "/manager", "/menu", "/people", "/account", "/manifest.webmanifest", "/logo.svg"];
 const FETCH_TIMEOUT_MS = 30000;
 const BUILD_TAG = '<meta name="pashmina-build" content="__BUILD__"';
 
@@ -146,7 +146,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (req.method !== "GET" || url.origin !== self.location.origin || url.pathname.startsWith("/api/") || url.pathname === "/sw.js") return;
 
-  if (url.pathname.startsWith("/_next/static/") || url.pathname === "/icon.svg" || url.pathname === "/manifest.webmanifest") {
+  if (url.pathname.startsWith("/_next/static/") || url.pathname === "/logo.svg" || url.pathname === "/manifest.webmanifest") {
     event.respondWith(
       caches.open(CACHE).then((c) =>
         c.match(req).then(

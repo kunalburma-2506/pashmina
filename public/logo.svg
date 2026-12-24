@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- A bowl with the four meals of the day; lunch's thread hangs over the edge like a shawl. -->
+  <rect width="512" height="512" rx="112" fill="#0D0F18"/>
+  <path d="M64 256H298.670V362.670H384V256H448A192 192 0 0 1 64 256Z" fill="#B19BFF"/>
+  <path d="M85.330 234.670A170.670 170.670 0 0 1 426.670 234.670H384A128 128 0 0 0 128 234.670Z" fill="#FFB95E"/>
+  <path d="M149.330 234.670A106.670 106.670 0 0 1 362.670 234.670V341.330H320V234.670A64 64 0 0 0 192 234.670Z" fill="#FF8A73"/>
+  <path d="M213.330 234.670A42.670 42.670 0 0 1 298.670 234.670Z" fill="#45D3B9"/>
+</svg>
