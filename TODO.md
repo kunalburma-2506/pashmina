@@ -55,7 +55,8 @@
 - [x] Prices and skip deadlines can be changed in the app: Menu > Prices and skip times (24 Dec 2026).
 - [x] Backups: `npm run db:backup`, and `npm run db:restore` into an empty database (24 Dec 2026).
 - [x] Privacy page `/privacy`, linked on the login page and the student's profile. The college should read it.
-- [ ] Before real use: the real menu, prices and times; test money off; remove the made-up students.
+- [x] The 2,000 made-up students are removed from the real database (24 Dec 2026). They are still in the backup of that day.
+- [ ] Before real use: the real menu, prices, times and hostel name; test money off.
 - [ ] Before full use with 2,000 students: write the backup in pieces. In one piece it gets too big after
       about 4 months, when Supabase's free plan is full too.
 - [ ] A button for the head admin to remove a person's details for good (now only by hand in Supabase).
